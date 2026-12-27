@@ -27,9 +27,7 @@ pub struct Entry {
     pub eval: Option<i32>,
 }
 
-// Bits 0-15 hold the move, 16-31 the score, 32-47 the evaluation, 48-55 the depth,
-// 56-57 the bound and 58-62 the generation. Zero means empty, because every stored
-// entry has a bound.
+// Zero means empty, because every stored entry has a bound.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Word(u64);
 
@@ -181,8 +179,6 @@ impl TranspositionTable {
         None
     }
 
-    // Keeps the known move if the new entry has none. Otherwise it replaces an entry
-    // from an older search first, then a shallow one.
     pub fn store(&self, key: u64, mut entry: Entry) {
         debug_assert!((0..=0xff).contains(&entry.depth));
         let generation = self.generation.load(Relaxed) & GENERATION_MASK;

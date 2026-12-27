@@ -3,7 +3,6 @@ use crate::types::{Move, Piece};
 const LIMIT: i32 = 16000;
 const MOVES_PER_PIECE: usize = 64 * 64;
 
-// Remembers which quiet moves caused cutoffs. Scores stay within the limit.
 pub struct History(Box<[i16]>);
 
 impl Default for History {

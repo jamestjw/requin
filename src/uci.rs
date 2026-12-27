@@ -89,8 +89,6 @@ impl Uci {
         (self.send)(line.into());
     }
 
-    // Returns false once the engine should exit. A search that is still running
-    // finishes first unless the command is `stop`.
     pub fn handle(&mut self, line: &str) -> bool {
         let words: Vec<&str> = line.split_whitespace().collect();
         let Some((&command, args)) = words.split_first() else {

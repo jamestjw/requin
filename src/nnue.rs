@@ -1,7 +1,7 @@
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
 
-use crate::position::{Change, Placed, Position};
+use crate::position::{Change, MAX_PIECES, Placed, Position};
 use crate::types::{Colour, MAX_PLY, Piece, PieceType, Square, TB_WIN_IN_MAX_PLY};
 
 const DEFAULT_NETWORK: &[u8] = include_bytes!("../networks/oxrequin.nnue");
@@ -150,14 +150,12 @@ impl Network {
     }
 }
 
-// With at most 32 pieces on the board, no hidden sum can overflow if its bias and
-// its 32 largest weights fit.
 fn fits_accumulator(weights: &[i16], width: usize) -> bool {
     (0..width).all(|neuron| {
         let magnitude = |row: usize| i32::from(weights[row * width + neuron]).abs();
         let mut inputs: Vec<i32> = (0..INPUTS).map(magnitude).collect();
         inputs.sort_unstable_by(|a, b| b.cmp(a));
-        magnitude(INPUTS) + inputs[..32].iter().sum::<i32>() <= i32::from(i16::MAX)
+        magnitude(INPUTS) + inputs[..MAX_PIECES].iter().sum::<i32>() <= i32::from(i16::MAX)
     })
 }
 
@@ -255,9 +253,6 @@ impl Edit {
     }
 }
 
-// The hidden sums of each position on the current line, first for White and then for
-// Black. `enter` only notes the change, and `evaluate` catches up from the last ply
-// with known sums.
 pub struct Accumulators<'a> {
     network: &'a Network,
     sums: Box<[Lane]>,

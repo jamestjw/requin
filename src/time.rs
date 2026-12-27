@@ -45,8 +45,6 @@ impl Clock {
     }
 }
 
-// Scales the soft limit down when the best move is settled and up when the score
-// falls.
 pub fn soft_scale(stability: u32, score_drop: i32, best_effort: f64) -> f64 {
     let stable = 1.2 - 0.04 * f64::from(stability.min(10));
     let falling = (1.0 + f64::from(score_drop) / 416.0).clamp(0.85, 1.5);

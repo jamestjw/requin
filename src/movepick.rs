@@ -41,7 +41,6 @@ impl Stage {
     }
 }
 
-// A move packed under its score and a tiebreak, so comparing integers orders moves.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct RankedMove(u64);
 
@@ -56,12 +55,11 @@ impl RankedMove {
     }
 }
 
-// Moves to try, from worst to best.
 #[derive(Default)]
 pub struct Ranked(ArrayVec<RankedMove, 256>);
 
 impl Ranked {
-    // Skips moves without a score. Among equal scores, the last move comes first.
+    // Among equal scores, the last move comes first.
     fn fill<'a>(
         &mut self,
         moves: impl IntoIterator<Item = &'a Move>,
@@ -178,6 +176,7 @@ impl MovePicker {
             }
             Stage::GoodCaptures => {
                 let moves = movegen::generate(pos, Wanted::Captures);
+                // Only here, OxRequin prefers the first of two equal moves.
                 self.current.fill(moves.iter().rev(), |m| {
                     (!is_hash(m)).then(|| capture_score(pos, m))
                 });

@@ -338,7 +338,6 @@ pub fn piece(kind: PieceType, colour: Colour, sq: Square, occupied: Bitboard) ->
     }
 }
 
-// The whole line through both squares, or nothing if no line joins them.
 pub fn line(a: Square, b: Square) -> Bitboard {
     LINES[a.index()][b.index()]
 }

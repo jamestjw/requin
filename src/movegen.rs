@@ -16,11 +16,9 @@ const OFFICERS: [PieceType; 4] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Wanted {
-    // Captures and all queen promotions.
+    // Includes queen promotions that capture nothing.
     Captures,
-    // Everything else, including underpromotions without a capture.
     Quiets,
-    // Quiet moves that attack the king with the moved piece.
     DirectChecks,
     Evasions,
     All,
@@ -29,7 +27,6 @@ pub enum Wanted {
 struct Generator<'a, 'm> {
     pos: &'a Position,
     wanted: Wanted,
-    // Where a piece other than the king may land.
     target: Bitboard,
     moves: &'m mut MoveList,
 }
@@ -204,7 +201,6 @@ pub fn has_legal_move(pos: &Position) -> bool {
     }
     let us = pos.side_to_move();
     let king = pos.king(us);
-    // A pawn that shares no line with its king cannot be pinned.
     let free_pawns = pos.pieces(us, PieceType::Pawn) & !attacks::queen(king, Bitboard::EMPTY);
     if (free_pawns.push(us) & !pos.occupied()).any() {
         return true;

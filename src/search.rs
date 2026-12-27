@@ -49,16 +49,13 @@ static LATE_MOVE_REDUCTIONS: LazyLock<Box<[[u8; 256]; MAX_PLY + 1]>> = LazyLock:
 
 pub struct Stopped;
 
-// How many more plies of quiescence may try quiet checks, and how many checks in a
-// row it may answer.
 #[derive(Clone, Copy)]
 struct CheckPlies {
     quiet_checks: i32,
     evasions: i32,
 }
 
-// What a node can promise its children. The first move of a node that is not on the
-// principal variation still gets the full window.
+// The first move of a node off the principal variation still gets the full window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
     Principal,
@@ -304,7 +301,6 @@ struct Worker<'a> {
     accumulators: Accumulators<'a>,
     history: History,
     killers: [Killers; MAX_PLY],
-    // Helpers publish their counts. The main worker reports to the user.
     shared_counts: Option<&'a SharedCounts>,
     counts: Counts,
     deepest_ply: usize,
@@ -863,8 +859,6 @@ fn loses_material(pos: &Position, stage: Stage, m: Move, is_quiet: bool, depth: 
         && !(pos.gives_check(m) && pos.see_at_least(m, -173 * depth))
 }
 
-// The table stores mate scores as the distance from the stored position, so that
-// they stay valid at other plies.
 fn score_to_table(score: i32, ply: usize) -> i32 {
     if score > MATE_IN_MAX_PLY {
         score + ply as i32

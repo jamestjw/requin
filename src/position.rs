@@ -7,7 +7,7 @@ use crate::zobrist;
 
 pub const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-const MAX_PIECES: usize = 32;
+pub const MAX_PIECES: usize = 32;
 const RULE50_KEY_START: u32 = 14;
 const RULE50_KEY_STEP: u32 = 8;
 
@@ -80,8 +80,7 @@ struct Visit {
 pub struct Line(Vec<Visit>);
 
 impl Line {
-    // The distance in plies to the previous occurrence, or zero if there is none.
-    // It is negative if that occurrence was already a repetition.
+    // The distance is negative if the previous visit was already a repetition.
     fn repetition(&self, key: u64, reversible_plies: u32) -> i32 {
         let current = self.0.len();
         (4..=reversible_plies as usize)
@@ -164,8 +163,6 @@ impl Position {
         self.checkers
     }
 
-    // What the last move did to the board. The first position of a line and the
-    // position after a null move have no change.
     pub fn change(&self) -> Option<Change> {
         self.change
     }
@@ -354,8 +351,6 @@ impl Position {
             && attacks::between(self.king(us), self.checkers.first()).contains(dst)
     }
 
-    // Hash and killer moves come from other positions, so anything can be wrong
-    // with them.
     pub fn is_pseudo_legal(&self, m: Move) -> bool {
         let us = self.side_to_move;
         let (src, dst) = (m.src(), m.dst());
@@ -580,9 +575,6 @@ impl Position {
         next
     }
 
-    // Plays out the captures on one square, cheapest piece first. `swap` is the
-    // material that the side to move has to win back. `wins` says whether the side
-    // that started comes out ahead if the captures stop here.
     fn wins_exchange(
         &self,
         sq: Square,
@@ -633,8 +625,6 @@ impl Position {
         }
     }
 
-    // Whether the captures that follow a move gain at least `threshold`. Castling,
-    // promotions and en passant count as an even exchange.
     pub fn see_at_least(&self, m: Move, threshold: i32) -> bool {
         if m.kind() != MoveKind::Normal {
             return threshold <= 0;
@@ -770,8 +760,6 @@ impl Position {
         Ok(())
     }
 
-    // Accepts standard, Shredder and X-FEN castling letters. A letter with no
-    // matching king and rook grants no right.
     fn add_castling(&mut self, letter: u8) -> Result<(), &'static str> {
         let us = if letter.is_ascii_lowercase() {
             Colour::Black
@@ -819,8 +807,6 @@ fn parse_rule50(clocks: &[&str]) -> Result<u32, &'static str> {
     }
 }
 
-// Splits the hash entries of positions near the fifty-move rule by their clock,
-// in groups of eight plies.
 fn mix_rule50(key: u64, rule50: u32) -> u64 {
     if rule50 < RULE50_KEY_START {
         return key;
