@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use crate::history::History;
-use crate::movegen::{self, Wanted};
+use crate::movegen::{self, MoveList, Wanted};
 use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
 use crate::nnue::{Accumulators, Network};
 use crate::position::{Line, Position};
@@ -666,7 +666,7 @@ impl<'a> Worker<'a> {
             .filter(|&m| pos.is_playable(m));
         let mut picker = MovePicker::new(hash_move, self.killers[ply].clone());
         let mut best_move = None;
-        let mut quiets_tried: ArrayVec<Move, 256> = ArrayVec::new();
+        let mut quiets_tried = MoveList::new();
         let mut index = 0;
         while let Some((stage, m)) = picker.next(pos, &self.history) {
             let is_quiet = !pos.is_capture(m) && !m.is_promotion();

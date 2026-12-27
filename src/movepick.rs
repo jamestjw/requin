@@ -1,7 +1,7 @@
 use arrayvec::ArrayVec;
 
 use crate::history::History;
-use crate::movegen::{self, Wanted};
+use crate::movegen::{self, MAX_MOVES, Wanted};
 use crate::position::Position;
 use crate::types::{Move, MoveKind, Piece, PieceType};
 
@@ -56,7 +56,7 @@ impl RankedMove {
 }
 
 #[derive(Default)]
-pub struct Ranked(ArrayVec<RankedMove, 256>);
+pub struct Ranked(ArrayVec<RankedMove, MAX_MOVES>);
 
 impl Ranked {
     // Among equal scores, the last move comes first.
@@ -118,7 +118,7 @@ pub struct MovePicker {
     hash_move: Option<Move>,
     killers: Killers,
     current: Ranked,
-    bad_captures: ArrayVec<RankedMove, 256>,
+    bad_captures: ArrayVec<RankedMove, MAX_MOVES>,
 }
 
 impl MovePicker {

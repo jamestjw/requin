@@ -5,7 +5,10 @@ use crate::bitboard::Bitboard;
 use crate::position::Position;
 use crate::types::{Move, MoveKind, PieceType, Square};
 
-pub type MoveList = ArrayVec<Move, 256>;
+// A FEN with many promoted queens can have more than 256 moves.
+pub const MAX_MOVES: usize = 320;
+
+pub type MoveList = ArrayVec<Move, MAX_MOVES>;
 
 const OFFICERS: [PieceType; 4] = [
     PieceType::Knight,

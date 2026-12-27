@@ -1,48 +1,87 @@
-# requin
+# Requin
 
-A UCI chess program. It also comes with a chess engine (that is currently decently strong, i.e. about 2000 Lichess strength). You may play me on [lichess](https://lichess.org/@/requinBOT).
+Requin is a UCI chess engine written in Rust. It is a port of
+[OxRequin](https://github.com/jamestjw/oxrequin) commit `727bc5d`, and it keeps
+only the NNUE evaluation. It searches the same tree as OxRequin, node for node,
+about twice as fast as OxRequin with a tuned garbage collector.
 
-## Design
-### Generation of Legal Moves
-All possible piece displacements are first generated, then to check if a certain move is legal (i.e. whether it would endanger the king) we try applying the move to the board and if the king is not capturable then the move can be considered legal.
+## Build and run
 
-### Checks
-After applying a move to the board, we check if the player that just moved has a move that captures the enemy king, if so then the last move checks the enemy king.
+You need Rust 1.95 or later.
 
-### Search
-The engine employs a simple evaluation function that takes into account the raw value of pieces and their positional values. The positional values are calculated using a technique called [tapered eval](https://www.chessprogramming.org/Tapered_Eval) to ensure a smooth transition between the middlegame and the endgame. To evaluate the principal variation, the engine uses minimax with alpha-beta pruning. The engine also employs [quiescence search](https://www.chessprogramming.org/Quiescence_Search) to evaluate certain forcing moves (for now this only includes captures).
-
-#### Pruning
-We use [delta pruning](https://www.chessprogramming.org/Delta_Pruning) in quiescence search to avoid calculating positions that are hopeless. We also use [static exchange evaluation](https://www.chessprogramming.org/Static_Exchange_Evaluation) to skip lines that are illogical in quiescence search. [Futility pruning](https://www.chessprogramming.org/Futility_Pruning) is also used in alpha-beta search to prune lines that appear to be futile (i.e. not worth calculating) at depth 1.
-
-#### Transposition Table
-The engine employs a transition table to remember the assessment of a position that it has seen before. This occassionally helps in removing the need to reassess a position.
-
-### Evaluation function
-The engine takes into account the following factors when evaluating a position:
-- Material count
-- Piece activity
-- King safety
-
-## Weaknesses
-* The endgame
-    - The engine does not know how to win certain trivial endgames, more knowledge about endgame techniques would have to be programmed. Endgame tablebases should also be included.
-* The opening
-    - The engine seems to be play dubious moves in the opening, it could be useful to use an opening book.
-
-## How to run?
-You have to first install [cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html) (the Rust package manager). Then, you can compile the program by running
-
-```bash
+```sh
 cargo build --release
+./target/release/requin
 ```
 
-Note: This application requires **nightly** Rust.
+The engine speaks UCI on standard input, so any chess GUI can run it. The
+bundled network is compiled into the program.
 
-### Run tests
-```bash
-cargo test            # Run all tests
-cargo test --lib      # Run unit tests
-cargo test --test '*' # Run integration tests
+`.cargo/config.toml` builds for `x86-64-v3`, which needs a CPU with AVX2 and
+BMI2. To build for older CPUs, run
+`RUSTFLAGS="-C target-cpu=x86-64" cargo build --release`. That build still uses
+AVX2 for the network when the CPU has it, and it was about 5% slower on a Ryzen
+7 7800X3D.
+
+## Options
+
+| UCI option | Default | Meaning |
+| --- | --- | --- |
+| `Threads` | 1 | Number of search threads |
+| `Hash` | 24 | Size of the hash table in MB |
+| `Move Overhead` | 30 | Milliseconds kept back on each move |
+| `EvalFile` | bundled network | An OxRequin network in the `OXNNUE02`, `OXNNUE03`, or `OXNNUE04` format |
+| `SyzygyPath` | none | Directories with Syzygy WDL tables, separated by `:`, or by `;` on Windows |
+
+`--eval-file FILE` and the environment variables `REQUIN_EVAL_FILE` and
+`REQUIN_SYZYGY_PATH` set the defaults for `EvalFile` and `SyzygyPath`.
+
+## Check a change
+
+```sh
+cargo test --release
+./target/release/requin bench
+./target/release/requin bench rule50
+./target/release/requin perft 5
 ```
-Tests can be run with the `--release` flag, this is especially beneficial for integration tests.
+
+`bench` prints the score, the best move, and the node counts of a fixed set of
+searches, in the same format as OxRequin's `bin/bench.exe`. A change that should
+only affect speed must leave everything but the times unchanged.
+
+To compare the speed of two builds, run:
+
+```sh
+python3 tools/compare.py OLD_ENGINE NEW_ENGINE --depth 12 --pairs 5
+```
+
+The script fails if any line of the two searches differs. It alternates the
+engines and reports the median and the range of nodes per second, and of
+instructions and cycles per node from `perf`.
+
+## Speed against OxRequin
+
+Both engines search the same tree, so nodes per second compare directly. These
+are medians of five alternating runs with one thread, to depth 12 on the ten
+positions in `tools/compare.py`. Each run is 6.17 million nodes. The machine was
+a Ryzen 7 7800X3D that was busy with other work, so compare the ratios and not
+the absolute speeds.
+
+| Engine | Nodes per second | Instructions per node | Cycles per node |
+| --- | --- | --- | --- |
+| OxRequin, `OCAMLRUNPARAM=s=256k` | 2.25 million | 2990 | 1951 |
+| Requin, first port with the same algorithms | 3.63 million | 1707 | 1206 |
+| Requin | 4.54 million | 1300 | 953 |
+
+OxRequin allocates memory at every node, and Requin keeps its nodes on the
+stack. The default minor heap of OxRequin's compiler is 8 MB for each thread.
+That heap competes with other programs for the shared cache. On this machine,
+OxRequin's default speed varied between 1.4 and 2.4 million nodes per second.
+The 2 MB heap in the table kept it at 2.2 to 2.3 million.
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE). The search and the move generator descend
+from [Stockfish](https://github.com/official-stockfish/Stockfish), copyright
+2004 to 2024 the Stockfish developers, through OxRequin. Syzygy probing uses
+[shakmaty-syzygy](https://github.com/niklasf/shakmaty).
