@@ -72,12 +72,9 @@ impl Ranked {
         self.0.sort_unstable();
     }
 
-    fn by_capture(pos: &Position, wanted: Wanted) -> Ranked {
-        let mut ranked = Ranked::default();
-        ranked.fill(movegen::generate(pos, wanted), |m| {
-            Some(capture_score(pos, m))
-        });
-        ranked
+    pub fn fill_by_capture(&mut self, pos: &Position, wanted: Wanted) {
+        let moves = movegen::generate(pos, wanted);
+        self.fill(moves, |m| Some(capture_score(pos, m)));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -105,18 +102,6 @@ fn capture_score(pos: &Position, m: Move) -> i32 {
 
 fn is_good_capture(pos: &Position, m: Move) -> bool {
     m.is_promotion() || pos.see_at_least(m, 1)
-}
-
-pub fn evasions(pos: &Position) -> Ranked {
-    Ranked::by_capture(pos, Wanted::Evasions)
-}
-
-pub fn captures(pos: &Position) -> Ranked {
-    Ranked::by_capture(pos, Wanted::Captures)
-}
-
-pub fn direct_checks(pos: &Position) -> Ranked {
-    Ranked::by_capture(pos, Wanted::DirectChecks)
 }
 
 pub fn wins_a_pawn(pos: &Position, capture: Move) -> bool {

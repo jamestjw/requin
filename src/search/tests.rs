@@ -47,12 +47,16 @@ fn static_eval(fen: &str) -> i32 {
     Accumulators::new(&Network::default(), &root.0).evaluate(0, &root.0)
 }
 
-fn quiesce(fen: &str, window: Window, ply: usize, quiet_check_plies: i32, check_depth: i32) -> i32 {
+fn quiesce(fen: &str, window: Window, ply: usize, quiet_checks: i32, evasions: i32) -> i32 {
+    let plies = CheckPlies {
+        quiet_checks,
+        evasions,
+    };
     let root = load(fen);
     with_worker(&root, |worker| {
         worker.iteration = 1;
         worker
-            .quiescence(&root.0, window, ply, quiet_check_plies, check_depth, None)
+            .quiescence(&root.0, window, ply, plies, None)
             .unwrap_or_else(|_| panic!("depth one never stops"))
     })
 }

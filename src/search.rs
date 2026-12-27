@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use crate::history::History;
-use crate::movegen;
-use crate::movepick::{self, Killers, MovePicker, Stage};
+use crate::movegen::{self, Wanted};
+use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
 use crate::nnue::{Accumulators, Network};
 use crate::position::{Line, Position};
 use crate::syzygy::{Tablebase, Wdl};
@@ -30,8 +30,10 @@ const LATE_QUIET_PRUNING_DEPTH: i32 = 2;
 const LATE_QUIET_PRUNING_INDEX: usize = 4;
 const LOSING_MOVE_MAX_DEPTH: i32 = 8;
 
-const QUIESCENCE_QUIET_CHECK_PLIES: i32 = 2;
-const QUIESCENCE_CHECK_DEPTH: i32 = 1;
+const QUIESCENCE_CHECKS: CheckPlies = CheckPlies {
+    quiet_checks: 2,
+    evasions: 1,
+};
 const QUIESCENCE_DELTA_MARGIN: i32 = PieceType::Queen.value() + PieceType::Pawn.value();
 
 static LATE_MOVE_REDUCTIONS: LazyLock<Box<[[u8; 256]; MAX_PLY + 1]>> = LazyLock::new(|| {
@@ -46,6 +48,14 @@ static LATE_MOVE_REDUCTIONS: LazyLock<Box<[[u8; 256]; MAX_PLY + 1]>> = LazyLock:
 });
 
 pub struct Stopped;
+
+// How many more plies of quiescence may try quiet checks, and how many checks in a
+// row it may answer.
+#[derive(Clone, Copy)]
+struct CheckPlies {
+    quiet_checks: i32,
+    evasions: i32,
+}
 
 // What a node can promise its children. The first move of a node that is not on the
 // principal variation still gets the full window.
@@ -559,9 +569,9 @@ impl<'a> Worker<'a> {
         node: Node,
     ) -> Result<i32, Stopped> {
         self.table.prefetch(pos.key_after(m));
-        let (child, change) = pos.play(m, &mut self.line);
-        self.accumulators.enter(ply + 1, Some(change));
-        Ok(-self.search(&child, depth - 1, window.for_opponent(), ply + 1, node)?)
+        let child = pos.play(m, &mut self.line);
+        self.accumulators.enter(ply + 1, Some(child.1));
+        Ok(-self.search(&child.0, depth - 1, window.for_opponent(), ply + 1, node)?)
     }
 
     fn search(
@@ -613,14 +623,7 @@ impl<'a> Worker<'a> {
                 .unwrap_or_else(|| self.accumulators.evaluate(ply, pos))
         });
         if depth <= 0 {
-            return self.quiescence(
-                pos,
-                window,
-                ply,
-                QUIESCENCE_QUIET_CHECK_PLIES,
-                QUIESCENCE_CHECK_DEPTH,
-                eval,
-            );
+            return self.quiescence(pos, window, ply, QUIESCENCE_CHECKS, eval);
         }
 
         let has_non_pawn_material = pos.has_non_pawn_material(pos.side_to_move());
@@ -771,8 +774,7 @@ impl<'a> Worker<'a> {
         pos: &Position,
         mut window: Window,
         ply: usize,
-        quiet_check_plies: i32,
-        check_depth: i32,
+        plies: CheckPlies,
         eval: Option<i32>,
     ) -> Result<i32, Stopped> {
         self.counts.quiescence_nodes += 1;
@@ -781,16 +783,20 @@ impl<'a> Worker<'a> {
         if pos.is_draw(ply) {
             return Ok(DRAW);
         }
+        let mut moves = Ranked::default();
         if pos.in_check() {
-            let evasions = movepick::evasions(pos);
-            if evasions.is_empty() {
+            moves.fill_by_capture(pos, Wanted::Evasions);
+            if moves.is_empty() {
                 return Ok(-MATE + ply as i32);
             }
-            if ply >= MAX_PLY || check_depth <= 0 {
+            if ply >= MAX_PLY || plies.evasions <= 0 {
                 return Ok(self.accumulators.evaluate(ply, pos));
             }
-            let plies = quiet_check_plies - 1;
-            return self.search_captures(pos, evasions, window, ply, plies, check_depth - 1);
+            let plies = CheckPlies {
+                quiet_checks: plies.quiet_checks - 1,
+                evasions: plies.evasions - 1,
+            };
+            return self.search_captures(pos, &mut moves, |_| true, window, ply, plies);
         }
         if !movegen::has_legal_move(pos) {
             return Ok(DRAW);
@@ -806,37 +812,36 @@ impl<'a> Worker<'a> {
         if eval + QUIESCENCE_DELTA_MARGIN <= window.alpha {
             return Ok(window.alpha);
         }
-        let plies = quiet_check_plies - 1;
-        let captures = movepick::captures(pos).filter(|&m| movepick::wins_a_pawn(pos, m));
+        let next_plies = CheckPlies {
+            quiet_checks: plies.quiet_checks - 1,
+            ..QUIESCENCE_CHECKS
+        };
+        let wins_a_pawn = |m| movepick::wins_a_pawn(pos, m);
+        moves.fill_by_capture(pos, Wanted::Captures);
         window.alpha =
-            self.search_captures(pos, captures, window, ply, plies, QUIESCENCE_CHECK_DEPTH)?;
-        if window.alpha >= window.beta || quiet_check_plies <= 0 {
+            self.search_captures(pos, &mut moves, wins_a_pawn, window, ply, next_plies)?;
+        if window.alpha >= window.beta || plies.quiet_checks <= 0 {
             return Ok(window.alpha);
         }
-        let checks = movepick::direct_checks(pos).filter(|&m| pos.see_at_least(m, 0));
-        self.search_captures(pos, checks, window, ply, plies, QUIESCENCE_CHECK_DEPTH)
+        let is_safe = |m| pos.see_at_least(m, 0);
+        moves.fill_by_capture(pos, Wanted::DirectChecks);
+        self.search_captures(pos, &mut moves, is_safe, window, ply, next_plies)
     }
 
     fn search_captures(
         &mut self,
         pos: &Position,
-        moves: impl Iterator<Item = Move>,
+        moves: &mut Ranked,
+        is_worth_trying: impl Fn(Move) -> bool,
         mut window: Window,
         ply: usize,
-        quiet_check_plies: i32,
-        check_depth: i32,
+        plies: CheckPlies,
     ) -> Result<i32, Stopped> {
-        for m in moves {
-            let (child, change) = pos.play(m, &mut self.line);
-            self.accumulators.enter(ply + 1, Some(change));
-            let score = -self.quiescence(
-                &child,
-                window.for_opponent(),
-                ply + 1,
-                quiet_check_plies,
-                check_depth,
-                None,
-            )?;
+        for m in moves.filter(|&m| is_worth_trying(m)) {
+            let child = pos.play(m, &mut self.line);
+            self.accumulators.enter(ply + 1, Some(child.1));
+            let window_below = window.for_opponent();
+            let score = -self.quiescence(&child.0, window_below, ply + 1, plies, None)?;
             if score >= window.beta {
                 self.counts.cutoffs += 1;
                 return Ok(window.beta);
