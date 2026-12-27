@@ -422,7 +422,7 @@ impl<'a> Worker<'a> {
 
     fn principal_variation(&mut self, first: Move) -> Vec<Move> {
         let mut pv = vec![first];
-        let mut pos = self.root.play(first, &mut self.line).0;
+        let mut pos = self.root.play(first, &mut self.line);
         while pv.len() < self.iteration as usize && pos.rule50() < 100 && !pos.is_threefold() {
             let entry = self.table.probe(pos.key());
             let Some(m) = entry
@@ -432,7 +432,7 @@ impl<'a> Worker<'a> {
                 break;
             };
             pv.push(m);
-            pos = pos.play(m, &mut self.line).0;
+            pos = pos.play(m, &mut self.line);
         }
         pv
     }
@@ -518,8 +518,8 @@ impl<'a> Worker<'a> {
         window: Window,
         node: Node,
     ) -> Result<i32, Stopped> {
-        let (child, change) = self.root.play(m, &mut self.line);
-        self.accumulators.enter(1, Some(change));
+        let child = self.root.play(m, &mut self.line);
+        self.accumulators.enter(1, child.change());
         Ok(-self.search(&child, depth - 1, window.for_opponent(), 1, node)?)
     }
 
@@ -570,8 +570,8 @@ impl<'a> Worker<'a> {
     ) -> Result<i32, Stopped> {
         self.table.prefetch(pos.key_after(m));
         let child = pos.play(m, &mut self.line);
-        self.accumulators.enter(ply + 1, Some(child.1));
-        Ok(-self.search(&child.0, depth - 1, window.for_opponent(), ply + 1, node)?)
+        self.accumulators.enter(ply + 1, child.change());
+        Ok(-self.search(&child, depth - 1, window.for_opponent(), ply + 1, node)?)
     }
 
     fn search(
@@ -640,7 +640,7 @@ impl<'a> Worker<'a> {
             }
             if depth >= NULL_MOVE_REDUCTION && eval >= window.beta {
                 let child = pos.play_null(&mut self.line);
-                self.accumulators.enter(ply + 1, None);
+                self.accumulators.enter(ply + 1, child.change());
                 let depth = depth - 1 - NULL_MOVE_REDUCTION;
                 let above = Window::above(-window.beta);
                 let score = -self.search(&child, depth, above, ply + 1, Node::Null)?;
@@ -839,9 +839,9 @@ impl<'a> Worker<'a> {
     ) -> Result<i32, Stopped> {
         for m in moves.filter(|&m| is_worth_trying(m)) {
             let child = pos.play(m, &mut self.line);
-            self.accumulators.enter(ply + 1, Some(child.1));
+            self.accumulators.enter(ply + 1, child.change());
             let window_below = window.for_opponent();
-            let score = -self.quiescence(&child.0, window_below, ply + 1, plies, None)?;
+            let score = -self.quiescence(&child, window_below, ply + 1, plies, None)?;
             if score >= window.beta {
                 self.counts.cutoffs += 1;
                 return Ok(window.beta);

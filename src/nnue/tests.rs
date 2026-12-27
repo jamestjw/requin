@@ -235,8 +235,8 @@ fn lazy_sums_match_a_fresh_start_across_skipped_plies_and_siblings() {
             let moves = movegen::legal(&pos);
             if ply % 3 == 1 {
                 for &m in &moves {
-                    let (child, change) = pos.play(m, &mut line);
-                    accumulators.enter(ply, Some(change));
+                    let child = pos.play(m, &mut line);
+                    accumulators.enter(ply, child.change());
                     assert_same_as_fresh(&mut accumulators, ply, &child);
                 }
                 if !pos.in_check() {
@@ -245,8 +245,8 @@ fn lazy_sums_match_a_fresh_start_across_skipped_plies_and_siblings() {
                 }
             }
             let Some(m) = random.pick(&moves) else { break };
-            let (child, change) = pos.play(m, &mut line);
-            accumulators.enter(ply, Some(change));
+            let child = pos.play(m, &mut line);
+            accumulators.enter(ply, child.change());
             pos = child;
         }
     }

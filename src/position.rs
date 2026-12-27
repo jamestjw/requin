@@ -116,6 +116,7 @@ pub struct Position {
     castling_rooks: [Square; 4],
     pins: [OnceCell<Pins>; 2],
     check_squares: OnceCell<CheckSquares>,
+    change: Option<Change>,
 }
 
 impl Position {
@@ -161,6 +162,12 @@ impl Position {
 
     pub fn checkers(&self) -> Bitboard {
         self.checkers
+    }
+
+    // What the last move did to the board. The first position of a line and the
+    // position after a null move have no change.
+    pub fn change(&self) -> Option<Change> {
+        self.change
     }
 
     pub fn in_check(&self) -> bool {
@@ -412,7 +419,7 @@ impl Position {
         }
     }
 
-    fn change(&self, m: Move) -> Change {
+    fn change_by(&self, m: Move) -> Change {
         let us = self.side_to_move;
         let (src, dst) = (m.src(), m.dst());
         let piece = self.moved_piece(m);
@@ -495,10 +502,10 @@ impl Position {
 
     // `line` holds the positions that led to this one. Entries past it belong to
     // moves that were tried earlier, and playing a move drops them.
-    pub fn play(&self, m: Move, line: &mut Line) -> (Position, Change) {
+    pub fn play(&self, m: Move, line: &mut Line) -> Position {
         let us = self.side_to_move;
         let gives_check = self.gives_check(m);
-        let change = self.change(m);
+        let change = self.change_by(m);
         let piece = change.left.piece;
         let is_irreversible =
             piece.kind() == PieceType::Pawn || (change.also_left.is_some() && !m.is_castling());
@@ -524,6 +531,7 @@ impl Position {
             castling_rooks: self.castling_rooks,
             pins: [const { OnceCell::new() }; 2],
             check_squares: OnceCell::new(),
+            change: Some(change),
         };
         next.remove(change.left);
         if let Some(placed) = change.also_left {
@@ -545,7 +553,7 @@ impl Position {
             next.checkers = next.attackers(next.king(!us), next.occupied()) & next.colour(us);
         }
         next.record(line);
-        (next, change)
+        next
     }
 
     fn record(&mut self, line: &mut Line) {
@@ -567,6 +575,7 @@ impl Position {
         next.plies_from_null = 0;
         next.side_to_move = !self.side_to_move;
         next.check_squares = OnceCell::new();
+        next.change = None;
         next.record(line);
         next
     }
@@ -699,6 +708,7 @@ impl Position {
             castling_rooks: [Square::from_index(0); 4],
             pins: [const { OnceCell::new() }; 2],
             check_squares: OnceCell::new(),
+            change: None,
         };
         pos.place_pieces(board)?;
         if *castling != "-" {

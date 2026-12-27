@@ -74,7 +74,7 @@ fn moves_leave_the_same_state_as_loading_the_position() {
                         MoveKind::Normal => {}
                     }
                     let gives_check = pos.gives_check(m);
-                    let child = pos.play(m, &mut line).0;
+                    let child = pos.play(m, &mut line);
                     assert_eq!(gives_check, child.in_check());
                     assert_same_as_loaded(&child);
                 }
@@ -82,7 +82,7 @@ fn moves_leave_the_same_state_as_loading_the_position() {
                     assert_same_as_loaded(&pos.play_null(&mut line));
                 }
                 let Some(m) = random.pick(&moves) else { break };
-                pos = pos.play(m, &mut line).0;
+                pos = pos.play(m, &mut line);
             }
         }
     }
@@ -107,7 +107,7 @@ fn a_move_is_playable_exactly_when_it_is_generated() {
                 .collect();
             assert_eq!(playable, generated, "{pos:?}");
             let Some(m) = random.pick(&moves) else { break };
-            pos = pos.play(m, &mut line).0;
+            pos = pos.play(m, &mut line);
         }
     }
 }
@@ -160,7 +160,7 @@ fn a_second_visit_is_a_draw_only_inside_the_search() {
     let (mut pos, mut line) = Position::start();
     let mut shuffle = |pos: &mut Position| {
         for name in ["g1f3", "g8f6", "f3g1", "f6g8"] {
-            *pos = pos.play(find_move(pos, name).unwrap(), &mut line).0;
+            *pos = pos.play(find_move(pos, name).unwrap(), &mut line);
         }
     };
     shuffle(&mut pos);
@@ -194,7 +194,7 @@ fn the_prefetched_key_is_the_key_after_an_ordinary_move() {
         ));
         for m in movegen::legal(&pos) {
             if pos.is_capture(m) || pos.moved_piece(m).kind() != PieceType::Pawn {
-                assert_eq!(pos.key_after(m), pos.play(m, &mut line).0.key(), "{m}");
+                assert_eq!(pos.key_after(m), pos.play(m, &mut line).key(), "{m}");
             }
         }
     }

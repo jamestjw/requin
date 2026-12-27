@@ -261,7 +261,7 @@ pub fn parse_position(args: &[&str]) -> Result<(Position, Line), String> {
     };
     for word in moves.iter().skip(1) {
         let m = find_move(&pos, word).ok_or_else(|| format!("Illegal move {word}"))?;
-        pos = pos.play(m, &mut line).0;
+        pos = pos.play(m, &mut line);
     }
     Ok((pos, line))
 }
