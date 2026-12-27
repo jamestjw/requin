@@ -1,63 +1,99 @@
-use rand::{Rng, SeedableRng};
+use crate::types::{Piece, Square};
 
-use crate::board::{Color, Coordinate, PieceType};
-
-pub type Key = u64;
-
-// Lookup table for Zobrist hash values
-pub struct ZobristTable {
-    pieces: [[[Key; 64]; 6]; 2], // One for each piece type of each color for each square
-    black_to_move: Key,
-    castling_rights: [Key; 4],
-    en_passant_file: [Key; 8],
+pub struct Keys {
+    pub side: u64,
+    pub pieces: [[u64; 64]; 12],
+    pub en_passant: [u64; 8],
+    pub castling: [u64; 16],
 }
 
-impl ZobristTable {
-    pub fn get_piece(&self, coordinate: Coordinate, piece_type: PieceType, color: Color) -> Key {
-        self.pieces[color as usize][piece_type as usize][coordinate as usize]
+// The state of OCaml's generator after `Random.init 42`. OxRequin draws its keys
+// from it, so both engines fill the transposition table the same way.
+struct Generator {
+    increment: u64,
+    linear: u64,
+    xor: [u64; 2],
+}
+
+impl Generator {
+    const fn new() -> Generator {
+        Generator {
+            increment: 0x4947_de6c_38ac_789b,
+            linear: 0x5597_c1e1_7420_ff22,
+            xor: [0x7292_779d_80f4_b248, 0xa25a_2742_eab7_c8aa],
+        }
     }
 
-    pub fn get_black_to_move(&self) -> Key {
-        self.black_to_move
+    const fn next(&mut self) -> u64 {
+        const MIX: u64 = 0xdaba_0b6e_b093_22e3;
+        let mut z = self.linear.wrapping_add(self.xor[0]);
+        z = (z ^ (z >> 32)).wrapping_mul(MIX);
+        z = (z ^ (z >> 32)).wrapping_mul(MIX);
+        z ^= z >> 32;
+        self.linear = self
+            .linear
+            .wrapping_mul(0xd134_2543_de82_ef95)
+            .wrapping_add(self.increment);
+        let [low, high] = self.xor;
+        let high = high ^ low;
+        self.xor = [
+            low.rotate_left(24) ^ high ^ (high << 16),
+            high.rotate_left(37),
+        ];
+        z
     }
 
-    pub fn get_castling_rights(&self, kingside: bool, color: Color) -> Key {
-        self.castling_rights[color as usize + kingside as usize]
-    }
-
-    // File should be between 1 and 8
-    pub fn get_en_passant_file(&self, file: usize) -> Key {
-        self.en_passant_file[file - 1]
+    const fn draw<const N: usize>(&mut self) -> [u64; N] {
+        let mut keys = [0; N];
+        let mut i = 0;
+        while i < N {
+            keys[i] = self.next();
+            i += 1;
+        }
+        keys
     }
 }
 
-lazy_static! {
-    pub static ref ZOBRIST_TABLE: ZobristTable = {
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(42);
+const fn keys() -> Keys {
+    let mut generator = Generator::new();
+    let side = generator.next();
+    let _unused_pawn_key = generator.next();
+    let mut pieces = [[0; 64]; 12];
+    let mut piece = 0;
+    while piece < 12 {
+        pieces[piece] = generator.draw();
+        piece += 1;
+    }
+    Keys {
+        side,
+        pieces,
+        en_passant: generator.draw(),
+        castling: generator.draw(),
+    }
+}
 
-        let mut t = ZobristTable {
-            pieces: [[[0; 64]; 6]; 2],
-            black_to_move: rng.gen::<Key>(),
-            castling_rights: [0; 4],
-            en_passant_file: [0; 8],
-        };
+pub static KEYS: Keys = keys();
 
-        for coord in 0..64 {
-            for color in 0..2 {
-                for piece_type in 0..6 {
-                    t.pieces[color][piece_type][coord] = rng.gen::<Key>();
-                }
-            }
-        }
+pub fn piece(piece: Piece, sq: Square) -> u64 {
+    KEYS.pieces[piece.index()][sq.index()]
+}
 
-        for i in 0..4 {
-            t.castling_rights[i] = rng.gen::<Key>();
-        }
+pub fn en_passant(sq: Option<Square>) -> u64 {
+    sq.map_or(0, |sq| KEYS.en_passant[(sq.file() & 7) as usize])
+}
 
-        for i in 0..8 {
-            t.en_passant_file[i] = rng.gen::<Key>();
-        }
+pub fn castling(rights: u8) -> u64 {
+    KEYS.castling[(rights & 15) as usize]
+}
 
-        t
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_match_oxrequin() {
+        assert_eq!(KEYS.side, 0x71dc_1af5_ba2b_b8b8);
+        assert_eq!(KEYS.pieces[0][0], 0x5f90_605f_ac20_b59b);
+        assert_eq!(KEYS.castling[15], 0x0aab_0aff_7049_587e);
+    }
 }

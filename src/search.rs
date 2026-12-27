@@ -1,0 +1,919 @@
+use std::cmp::Reverse;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use arrayvec::ArrayVec;
+
+use crate::history::History;
+use crate::movegen;
+use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
+use crate::nnue::{Accumulators, Network};
+use crate::position::{Line, Position};
+use crate::syzygy::{Tablebase, Wdl};
+use crate::time::{Budget, soft_scale};
+use crate::tt::{Bound, Entry, TranspositionTable};
+use crate::types::{
+    DRAW, INFINITE, MATE, MATE_IN_MAX_PLY, MAX_PLY, Move, PieceType, TB_WIN, TB_WIN_IN_MAX_PLY,
+};
+
+const ASPIRATION_WINDOW: i32 = 100;
+const TICKS_PER_CHECK: u32 = 2048;
+
+const NULL_MOVE_REDUCTION: i32 = 3;
+const REVERSE_FUTILITY_MAX_DEPTH: i32 = 6;
+const REVERSE_FUTILITY_MARGIN: i32 = 170;
+const LATE_MOVE_MIN_DEPTH: i32 = 3;
+const LATE_MOVE_MIN_INDEX: usize = 3;
+const LATE_MOVE_HISTORY_BONUS: i32 = 2000;
+const LATE_QUIET_PRUNING_DEPTH: i32 = 2;
+const LATE_QUIET_PRUNING_INDEX: usize = 4;
+const LOSING_MOVE_MAX_DEPTH: i32 = 8;
+
+const QUIESCENCE_QUIET_CHECK_PLIES: i32 = 2;
+const QUIESCENCE_CHECK_DEPTH: i32 = 1;
+const QUIESCENCE_DELTA_MARGIN: i32 = PieceType::Queen.value() + PieceType::Pawn.value();
+
+static LATE_MOVE_REDUCTIONS: LazyLock<Box<[[u8; 256]; MAX_PLY + 1]>> = LazyLock::new(|| {
+    let mut table = Box::new([[0; 256]; MAX_PLY + 1]);
+    for (depth, row) in table.iter_mut().enumerate().skip(1) {
+        for (index, reduction) in row.iter_mut().enumerate().skip(1) {
+            let growth = (depth as f64).ln() * (index as f64).ln() / 2.25;
+            *reduction = ((0.75 + growth) as usize).clamp(1, 8).min(depth - 1) as u8;
+        }
+    }
+    table
+});
+
+pub struct Stopped;
+
+// What a node can promise its children. The first move of a node that is not on the
+// principal variation still gets the full window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Node {
+    Principal,
+    Full,
+    Null,
+}
+
+#[derive(Clone, Copy)]
+struct Window {
+    alpha: i32,
+    beta: i32,
+}
+
+impl Window {
+    const EVERYTHING: Window = Window {
+        alpha: -INFINITE,
+        beta: INFINITE,
+    };
+
+    fn above(alpha: i32) -> Window {
+        Window {
+            alpha,
+            beta: alpha + 1,
+        }
+    }
+
+    fn is_null(self) -> bool {
+        self.beta - self.alpha <= 1
+    }
+
+    fn for_opponent(self) -> Window {
+        Window {
+            alpha: -self.beta,
+            beta: -self.alpha,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Counts {
+    pub main_nodes: u64,
+    pub quiescence_nodes: u64,
+    pub table_probes: u64,
+    pub table_hits: u64,
+    pub tablebase_hits: u64,
+    pub cutoffs: u64,
+}
+
+impl Counts {
+    pub fn nodes(&self) -> u64 {
+        self.main_nodes + self.quiescence_nodes
+    }
+
+    fn fields(&self) -> [u64; 6] {
+        [
+            self.main_nodes,
+            self.quiescence_nodes,
+            self.table_probes,
+            self.table_hits,
+            self.tablebase_hits,
+            self.cutoffs,
+        ]
+    }
+
+    fn plus(&self, other: [u64; 6]) -> Counts {
+        let mut sums = self.fields();
+        for (sum, count) in sums.iter_mut().zip(other) {
+            *sum += count;
+        }
+        let [
+            main_nodes,
+            quiescence_nodes,
+            table_probes,
+            table_hits,
+            tablebase_hits,
+            cutoffs,
+        ] = sums;
+        Counts {
+            main_nodes,
+            quiescence_nodes,
+            table_probes,
+            table_hits,
+            tablebase_hits,
+            cutoffs,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SharedCounts([AtomicU64; 6]);
+
+impl SharedCounts {
+    fn publish(&self, counts: &Counts) {
+        for (shared, count) in self.0.iter().zip(counts.fields()) {
+            shared.store(count, Relaxed);
+        }
+    }
+
+    fn read(&self) -> [u64; 6] {
+        self.0.each_ref().map(|count| count.load(Relaxed))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FailHighs {
+    pub by_stage: [u64; Stage::ALL.len()],
+    pub by_index: [u64; 6],
+    pub by_depth: [u64; MAX_PLY + 1],
+}
+
+impl FailHighs {
+    pub const NONE: FailHighs = FailHighs {
+        by_stage: [0; Stage::ALL.len()],
+        by_index: [0; 6],
+        by_depth: [0; MAX_PLY + 1],
+    };
+
+    fn record(&mut self, stage: Stage, index: usize, depth: i32) {
+        let bucket = match index {
+            0..=2 => index,
+            3..=4 => 3,
+            5..=8 => 4,
+            _ => 5,
+        };
+        self.by_stage[stage as usize] += 1;
+        self.by_index[bucket] += 1;
+        self.by_depth[(depth as usize).min(MAX_PLY)] += 1;
+    }
+
+    pub fn add(&mut self, other: &FailHighs) {
+        let add = |totals: &mut [u64], counts: &[u64]| {
+            for (total, count) in totals.iter_mut().zip(counts) {
+                *total += count;
+            }
+        };
+        add(&mut self.by_stage, &other.by_stage);
+        add(&mut self.by_index, &other.by_index);
+        add(&mut self.by_depth, &other.by_depth);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Diagnostics {
+    pub reductions: u64,
+    pub reduction_retries: u64,
+    pub aspiration_retries: u64,
+    pub aspiration_nodes: u64,
+    pub fail_highs: FailHighs,
+}
+
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub depth: i32,
+    pub deepest_ply: usize,
+    pub score: i32,
+    pub pv: Vec<Move>,
+    pub counts: Counts,
+    pub elapsed: Duration,
+    pub diagnostics: Diagnostics,
+}
+
+pub struct Limits {
+    pub depth: i32,
+    pub budget: Option<Budget>,
+}
+
+impl Limits {
+    pub fn depth(depth: i32) -> Limits {
+        Limits {
+            depth,
+            budget: None,
+        }
+    }
+}
+
+pub struct Engine<'a> {
+    pub network: &'a Network,
+    pub table: &'a TranspositionTable,
+    pub tablebase: &'a Tablebase,
+    pub cancel: &'a AtomicBool,
+    pub threads: usize,
+}
+
+struct Search<'a> {
+    engine: &'a Engine<'a>,
+    limits: Limits,
+    start: Instant,
+    helpers: Vec<SharedCounts>,
+}
+
+impl Search<'_> {
+    fn is_over_hard_limit(&self) -> bool {
+        self.limits
+            .budget
+            .is_some_and(|budget| self.start.elapsed() >= budget.hard)
+    }
+}
+
+impl Engine<'_> {
+    pub fn best_move(
+        &self,
+        root: &(Position, Line),
+        limits: Limits,
+        on_info: &mut dyn FnMut(&Info),
+    ) -> Option<Move> {
+        assert!((1..=MAX_PLY as i32).contains(&limits.depth));
+        let mut moves = movegen::legal(&root.0);
+        moves.reverse();
+        if moves.is_empty() {
+            return None;
+        }
+        let search = Search {
+            engine: self,
+            limits,
+            start: Instant::now(),
+            helpers: (1..self.threads).map(|_| SharedCounts::default()).collect(),
+        };
+        std::thread::scope(|scope| {
+            for counts in &search.helpers {
+                let (search, moves, root) = (&search, &moves, root.clone());
+                scope.spawn(move || Worker::new(search, root, Some(counts)).deepen(moves, None));
+            }
+            let mut main = Worker::new(&search, root.clone(), None);
+            let best = main.deepen(&moves, Some(on_info));
+            self.cancel.store(true, Relaxed);
+            Some(best)
+        })
+    }
+}
+
+struct RootResult {
+    best_move: Move,
+    best_score: i32,
+    best_effort: f64,
+    scores: Vec<(Move, i32)>,
+}
+
+struct Worker<'a> {
+    search: &'a Search<'a>,
+    root: Position,
+    line: Line,
+    table: &'a TranspositionTable,
+    accumulators: Accumulators<'a>,
+    history: History,
+    killers: [Killers; MAX_PLY],
+    // Helpers publish their counts. The main worker reports to the user.
+    shared_counts: Option<&'a SharedCounts>,
+    counts: Counts,
+    deepest_ply: usize,
+    diagnostics: Diagnostics,
+    iteration: i32,
+    ticks: u32,
+}
+
+impl<'a> Worker<'a> {
+    fn new(
+        search: &'a Search<'a>,
+        (root, line): (Position, Line),
+        shared_counts: Option<&'a SharedCounts>,
+    ) -> Worker<'a> {
+        Worker {
+            search,
+            table: search.engine.table,
+            accumulators: Accumulators::new(search.engine.network, &root),
+            root,
+            line,
+            history: History::default(),
+            killers: [const { ArrayVec::new_const() }; MAX_PLY],
+            shared_counts,
+            counts: Counts::default(),
+            deepest_ply: 0,
+            diagnostics: Diagnostics {
+                reductions: 0,
+                reduction_retries: 0,
+                aspiration_retries: 0,
+                aspiration_nodes: 0,
+                fail_highs: FailHighs::NONE,
+            },
+            iteration: 0,
+            ticks: 0,
+        }
+    }
+
+    fn deepen(&mut self, moves: &[Move], mut on_info: Option<&mut dyn FnMut(&Info)>) -> Move {
+        let mut moves = moves.to_vec();
+        let mut best_move = moves[0];
+        let mut stability = 0;
+        let mut previous_scores: Vec<i32> = Vec::new();
+        for depth in 1.. {
+            self.iteration = depth;
+            let Ok(result) = self.search_iteration(previous_scores.last().copied(), &moves) else {
+                break;
+            };
+            match (self.shared_counts, &mut on_info) {
+                (Some(shared), _) => shared.publish(&self.counts),
+                (None, Some(on_info)) => on_info(&self.info(&result)),
+                (None, None) => {}
+            }
+            stability = if depth > 1 && result.best_move == best_move {
+                stability + 1
+            } else {
+                0
+            };
+            best_move = result.best_move;
+            if self.should_stop(&result, stability, &previous_scores) {
+                break;
+            }
+            previous_scores.push(result.best_score);
+            let mut scores = result.scores;
+            scores.sort_by_key(|&(_, score)| Reverse(score));
+            moves = scores.into_iter().map(|(m, _)| m).collect();
+        }
+        best_move
+    }
+
+    fn should_stop(&self, result: &RootResult, stability: u32, previous_scores: &[i32]) -> bool {
+        let depth = self.iteration;
+        let mate_distance = MATE - result.best_score.abs();
+        let is_proven_mate = result.best_score.abs() > MATE_IN_MAX_PLY && mate_distance <= depth;
+        depth >= self.search.limits.depth
+            || is_proven_mate
+            || self.search.engine.cancel.load(Relaxed)
+            || self.is_over_soft_limit(result, stability, previous_scores)
+    }
+
+    fn is_over_soft_limit(
+        &self,
+        result: &RootResult,
+        stability: u32,
+        previous_scores: &[i32],
+    ) -> bool {
+        let (Some(budget), None) = (self.search.limits.budget, self.shared_counts) else {
+            return false;
+        };
+        let scale = match previous_scores {
+            [.., earlier, _, _] if self.iteration >= 5 && budget.soft < budget.hard => {
+                soft_scale(stability, earlier - result.best_score, result.best_effort)
+            }
+            _ => 1.0,
+        };
+        // The next depth costs about as much as all earlier depths together.
+        2.0 * self.search.start.elapsed().as_secs_f64() >= scale * budget.soft.as_secs_f64()
+    }
+
+    fn info(&mut self, result: &RootResult) -> Info {
+        let counts = self
+            .search
+            .helpers
+            .iter()
+            .fold(self.counts, |total, helper| total.plus(helper.read()));
+        Info {
+            depth: self.iteration,
+            deepest_ply: self.deepest_ply,
+            score: result.best_score,
+            pv: self.principal_variation(result.best_move),
+            counts,
+            elapsed: self.search.start.elapsed().max(Duration::from_micros(1)),
+            diagnostics: self.diagnostics,
+        }
+    }
+
+    fn principal_variation(&mut self, first: Move) -> Vec<Move> {
+        let mut pv = vec![first];
+        let mut pos = self.root.play(first, &mut self.line).0;
+        while pv.len() < self.iteration as usize && pos.rule50() < 100 && !pos.is_threefold() {
+            let entry = self.table.probe(pos.key());
+            let Some(m) = entry
+                .and_then(|entry| entry.best_move)
+                .filter(|&m| pos.is_playable(m))
+            else {
+                break;
+            };
+            pv.push(m);
+            pos = pos.play(m, &mut self.line).0;
+        }
+        pv
+    }
+
+    fn search_iteration(
+        &mut self,
+        previous_score: Option<i32>,
+        moves: &[Move],
+    ) -> Result<RootResult, Stopped> {
+        if let Some(score) = previous_score {
+            let window = Window {
+                alpha: score - ASPIRATION_WINDOW,
+                beta: score + ASPIRATION_WINDOW,
+            };
+            let before = self.counts.nodes();
+            let result = self.search_root(window, moves)?;
+            if window.alpha < result.best_score && result.best_score < window.beta {
+                return Ok(result);
+            }
+            self.diagnostics.aspiration_retries += 1;
+            self.diagnostics.aspiration_nodes += self.counts.nodes() - before;
+        }
+        self.search_root(Window::EVERYTHING, moves)
+    }
+
+    fn search_root(&mut self, window: Window, moves: &[Move]) -> Result<RootResult, Stopped> {
+        if self.shared_counts.is_none() {
+            self.table.new_search();
+        }
+        self.history.decay();
+        let depth = self.iteration;
+        let start_nodes = self.counts.nodes();
+        let mut best_move = moves[0];
+        let mut best_score = -INFINITE;
+        let mut best_nodes = 0;
+        let mut scores = Vec::with_capacity(moves.len());
+        for (index, &m) in moves.iter().enumerate() {
+            let before = self.counts.nodes();
+            let score = if index == 0 {
+                self.search_root_move(m, depth, window, Node::Principal)?
+            } else {
+                let window = Window {
+                    alpha: best_score,
+                    ..window
+                };
+                let above = Window::above(best_score);
+                let reduction = if best_score > MATE_IN_MAX_PLY {
+                    0
+                } else {
+                    let root = &self.root;
+                    let is_quiet = !root.is_capture(m) && !m.is_promotion();
+                    self.late_move_reduction(root, m, is_quiet, depth, index, true)
+                };
+                let mut score = self.search_root_move(m, depth - reduction, above, Node::Null)?;
+                if reduction > 0 && score > best_score {
+                    score = self.search_root_move(m, depth, above, Node::Null)?;
+                }
+                if score > best_score && !window.is_null() {
+                    score = self.search_root_move(m, depth, window, Node::Principal)?;
+                }
+                score
+            };
+            scores.push((m, score));
+            if index == 0 || score > best_score {
+                best_move = m;
+                best_score = score;
+                best_nodes = self.counts.nodes() - before;
+            }
+        }
+        let total_nodes = (self.counts.nodes() - start_nodes).max(1);
+        Ok(RootResult {
+            best_move,
+            best_score,
+            best_effort: best_nodes as f64 / total_nodes as f64,
+            scores,
+        })
+    }
+
+    fn search_root_move(
+        &mut self,
+        m: Move,
+        depth: i32,
+        window: Window,
+        node: Node,
+    ) -> Result<i32, Stopped> {
+        let (child, change) = self.root.play(m, &mut self.line);
+        self.accumulators.enter(1, Some(change));
+        Ok(-self.search(&child, depth - 1, window.for_opponent(), 1, node)?)
+    }
+
+    fn tick(&mut self, ply: usize) -> Result<(), Stopped> {
+        self.deepest_ply = self.deepest_ply.max(ply);
+        self.ticks += 1;
+        if self.ticks.is_multiple_of(TICKS_PER_CHECK) {
+            if let Some(shared) = self.shared_counts {
+                shared.publish(&self.counts);
+            }
+            // Depth one always finishes, so that an interrupted search has a move.
+            let is_stopped =
+                self.search.engine.cancel.load(Relaxed) || self.search.is_over_hard_limit();
+            if self.iteration > 1 && is_stopped {
+                return Err(Stopped);
+            }
+        }
+        Ok(())
+    }
+
+    fn late_move_reduction(
+        &self,
+        pos: &Position,
+        m: Move,
+        is_quiet: bool,
+        depth: i32,
+        index: usize,
+        is_pv: bool,
+    ) -> i32 {
+        let is_late = depth >= LATE_MOVE_MIN_DEPTH && index >= LATE_MOVE_MIN_INDEX;
+        if !is_late || !is_quiet || pos.in_check() {
+            return 0;
+        }
+        let row = &LATE_MOVE_REDUCTIONS[(depth as usize).min(MAX_PLY)];
+        let reduction = i32::from(row[index.min(255)]);
+        let has_good_history = self.history.get(m, pos.moved_piece(m)) >= LATE_MOVE_HISTORY_BONUS;
+        (reduction - i32::from(has_good_history) - i32::from(is_pv)).max(0)
+    }
+
+    fn search_move(
+        &mut self,
+        pos: &Position,
+        m: Move,
+        depth: i32,
+        window: Window,
+        ply: usize,
+        node: Node,
+    ) -> Result<i32, Stopped> {
+        self.table.prefetch(pos.key_after(m));
+        let (child, change) = pos.play(m, &mut self.line);
+        self.accumulators.enter(ply + 1, Some(change));
+        Ok(-self.search(&child, depth - 1, window.for_opponent(), ply + 1, node)?)
+    }
+
+    fn search(
+        &mut self,
+        pos: &Position,
+        depth: i32,
+        mut window: Window,
+        ply: usize,
+        node: Node,
+    ) -> Result<i32, Stopped> {
+        self.counts.main_nodes += 1;
+        self.tick(ply)?;
+        if pos.is_draw(ply) {
+            return Ok(DRAW);
+        }
+        if ply >= MAX_PLY {
+            return Ok(self.accumulators.evaluate(ply, pos));
+        }
+        if let Some(wdl) = self.search.engine.tablebase.probe(pos) {
+            self.counts.tablebase_hits += 1;
+            return Ok(tablebase_score(pos, ply, wdl));
+        }
+
+        let is_pv = node == Node::Principal;
+        let in_check = pos.in_check();
+        let depth = if in_check && ply < 2 * self.iteration as usize {
+            depth + 1
+        } else {
+            depth
+        };
+
+        self.counts.table_probes += 1;
+        let key = pos.key();
+        let entry = self.table.probe(key);
+        if let Some(entry) = entry {
+            self.counts.table_hits += 1;
+            // A cutoff here would hide the rest of the principal variation.
+            if !is_pv
+                && entry.depth >= depth
+                && let Some(score) = cutoff_score(&entry, window, ply)
+            {
+                return Ok(score);
+            }
+        }
+
+        let eval = (!in_check).then(|| {
+            entry
+                .and_then(|entry| entry.eval)
+                .unwrap_or_else(|| self.accumulators.evaluate(ply, pos))
+        });
+        if depth <= 0 {
+            return self.quiescence(
+                pos,
+                window,
+                ply,
+                QUIESCENCE_QUIET_CHECK_PLIES,
+                QUIESCENCE_CHECK_DEPTH,
+                eval,
+            );
+        }
+
+        let has_non_pawn_material = pos.has_non_pawn_material(pos.side_to_move());
+        if let Some(eval) = eval
+            && !is_pv
+            && has_non_pawn_material
+        {
+            let eval = entry.map_or(eval, |entry| refine_eval(eval, &entry, ply));
+            if depth <= REVERSE_FUTILITY_MAX_DEPTH
+                && window.beta > -MATE_IN_MAX_PLY
+                && eval >= window.beta + REVERSE_FUTILITY_MARGIN * depth
+            {
+                return Ok(window.beta);
+            }
+            if depth >= NULL_MOVE_REDUCTION && eval >= window.beta {
+                let child = pos.play_null(&mut self.line);
+                self.accumulators.enter(ply + 1, None);
+                let depth = depth - 1 - NULL_MOVE_REDUCTION;
+                let above = Window::above(-window.beta);
+                let score = -self.search(&child, depth, above, ply + 1, Node::Null)?;
+                if score >= window.beta {
+                    return Ok(score);
+                }
+            }
+        }
+
+        let may_skip_late_quiets =
+            node == Node::Null && !in_check && depth == LATE_QUIET_PRUNING_DEPTH;
+        let may_skip_losing_moves =
+            !in_check && depth <= LOSING_MOVE_MAX_DEPTH && has_non_pawn_material;
+        let store = |table: &TranspositionTable, best_move, score, bound| {
+            let entry = Entry {
+                depth,
+                bound,
+                best_move,
+                score: score_to_table(score, ply),
+                eval,
+            };
+            table.store(key, entry);
+        };
+
+        let hash_move = entry
+            .and_then(|entry| entry.best_move)
+            .filter(|&m| pos.is_playable(m));
+        let mut picker = MovePicker::new(hash_move, self.killers[ply].clone());
+        let mut best_move = None;
+        let mut quiets_tried: ArrayVec<Move, 256> = ArrayVec::new();
+        let mut index = 0;
+        while let Some((stage, m)) = picker.next(pos, &self.history) {
+            let is_quiet = !pos.is_capture(m) && !m.is_promotion();
+            let is_late_quiet =
+                may_skip_late_quiets && is_quiet && index >= LATE_QUIET_PRUNING_INDEX;
+            let is_losing = may_skip_losing_moves
+                && index > 0
+                && window.alpha > -TB_WIN_IN_MAX_PLY
+                && loses_material(pos, stage, m, is_quiet, depth);
+            if is_late_quiet || is_losing {
+                index += 1;
+                continue;
+            }
+
+            let score = if index == 0 {
+                let node = if is_pv { Node::Principal } else { Node::Full };
+                self.search_move(pos, m, depth, window, ply, node)?
+            } else {
+                let reduction = self.late_move_reduction(pos, m, is_quiet, depth, index, is_pv);
+                self.search_late_move(pos, m, depth, reduction, window, ply)?
+            };
+            if score >= window.beta {
+                self.counts.cutoffs += 1;
+                self.diagnostics.fail_highs.record(stage, index, depth);
+                if is_quiet && !m.is_castling() {
+                    self.reward_quiet(pos, m, &quiets_tried, depth, ply);
+                }
+                store(self.table, Some(m), score, Bound::Lower);
+                return Ok(window.beta);
+            }
+            if score > window.alpha {
+                window.alpha = score;
+                best_move = Some(m);
+            }
+            if is_quiet {
+                quiets_tried.push(m);
+            }
+            index += 1;
+        }
+
+        if index == 0 {
+            return Ok(score_without_moves(pos, ply));
+        }
+        if best_move.is_none() {
+            store(self.table, None, window.alpha, Bound::Upper);
+        } else if node != Node::Null {
+            store(self.table, best_move, window.alpha, Bound::Exact);
+        }
+        Ok(window.alpha)
+    }
+
+    fn search_late_move(
+        &mut self,
+        pos: &Position,
+        m: Move,
+        depth: i32,
+        reduction: i32,
+        window: Window,
+        ply: usize,
+    ) -> Result<i32, Stopped> {
+        let null = |worker: &mut Self, depth| {
+            worker.search_move(pos, m, depth, Window::above(window.alpha), ply, Node::Null)
+        };
+        let mut score = null(self, depth - reduction)?;
+        if reduction > 0 {
+            self.diagnostics.reductions += 1;
+            if score > window.alpha {
+                self.diagnostics.reduction_retries += 1;
+                score = null(self, depth)?;
+            }
+        }
+        if score > window.alpha && !window.is_null() {
+            score = self.search_move(pos, m, depth, window, ply, Node::Full)?;
+        }
+        Ok(score)
+    }
+
+    fn reward_quiet(
+        &mut self,
+        pos: &Position,
+        m: Move,
+        quiets_tried: &[Move],
+        depth: i32,
+        ply: usize,
+    ) {
+        let killers = &mut self.killers[ply];
+        if !killers.contains(&m) {
+            if killers.is_full() {
+                killers.pop();
+            }
+            killers.insert(0, m);
+        }
+        self.history.reward(m, pos.moved_piece(m), depth);
+        for &quiet in quiets_tried {
+            self.history.penalize(quiet, pos.moved_piece(quiet), depth);
+        }
+    }
+
+    fn quiescence(
+        &mut self,
+        pos: &Position,
+        mut window: Window,
+        ply: usize,
+        quiet_check_plies: i32,
+        check_depth: i32,
+        eval: Option<i32>,
+    ) -> Result<i32, Stopped> {
+        self.counts.quiescence_nodes += 1;
+        self.tick(ply)?;
+        // Quiet evasions are searched below, so repetitions can happen here too.
+        if pos.is_draw(ply) {
+            return Ok(DRAW);
+        }
+        if pos.in_check() {
+            let evasions = movepick::evasions_by_capture(pos);
+            if evasions.is_empty() {
+                return Ok(-MATE + ply as i32);
+            }
+            if ply >= MAX_PLY || check_depth <= 0 {
+                return Ok(self.accumulators.evaluate(ply, pos));
+            }
+            let plies = quiet_check_plies - 1;
+            return self.search_captures(pos, evasions, window, ply, plies, check_depth - 1);
+        }
+        if !movegen::has_legal_move(pos) {
+            return Ok(DRAW);
+        }
+        let eval = eval.unwrap_or_else(|| self.accumulators.evaluate(ply, pos));
+        if ply >= MAX_PLY {
+            return Ok(eval);
+        }
+        window.alpha = window.alpha.max(eval);
+        if eval >= window.beta {
+            return Ok(window.beta);
+        }
+        if eval + QUIESCENCE_DELTA_MARGIN <= window.alpha {
+            return Ok(window.alpha);
+        }
+        let plies = quiet_check_plies - 1;
+        let captures = movepick::winning_captures(pos);
+        window.alpha =
+            self.search_captures(pos, captures, window, ply, plies, QUIESCENCE_CHECK_DEPTH)?;
+        if window.alpha >= window.beta || quiet_check_plies <= 0 {
+            return Ok(window.alpha);
+        }
+        let checks = movepick::safe_checks(pos);
+        self.search_captures(pos, checks, window, ply, plies, QUIESCENCE_CHECK_DEPTH)
+    }
+
+    fn search_captures(
+        &mut self,
+        pos: &Position,
+        moves: Ranked,
+        mut window: Window,
+        ply: usize,
+        quiet_check_plies: i32,
+        check_depth: i32,
+    ) -> Result<i32, Stopped> {
+        for m in moves {
+            let (child, change) = pos.play(m, &mut self.line);
+            self.accumulators.enter(ply + 1, Some(change));
+            let score = -self.quiescence(
+                &child,
+                window.for_opponent(),
+                ply + 1,
+                quiet_check_plies,
+                check_depth,
+                None,
+            )?;
+            if score >= window.beta {
+                self.counts.cutoffs += 1;
+                return Ok(window.beta);
+            }
+            window.alpha = window.alpha.max(score);
+        }
+        Ok(window.alpha)
+    }
+}
+
+fn loses_material(pos: &Position, stage: Stage, m: Move, is_quiet: bool, depth: i32) -> bool {
+    let threshold = if is_quiet {
+        -129 * depth
+    } else {
+        -40 * depth * depth
+    };
+    matches!(stage, Stage::Killers | Stage::Quiets | Stage::BadCaptures)
+        && !pos.see_at_least(m, threshold)
+        && !(pos.gives_check(m) && pos.see_at_least(m, -173 * depth))
+}
+
+// The table stores mate scores as the distance from the stored position, so that
+// they stay valid at other plies.
+fn score_to_table(score: i32, ply: usize) -> i32 {
+    if score > MATE_IN_MAX_PLY {
+        score + ply as i32
+    } else if score < -MATE_IN_MAX_PLY {
+        score - ply as i32
+    } else {
+        score
+    }
+}
+
+fn score_from_table(score: i32, ply: usize) -> i32 {
+    if score > MATE_IN_MAX_PLY {
+        score - ply as i32
+    } else if score < -MATE_IN_MAX_PLY {
+        score + ply as i32
+    } else {
+        score
+    }
+}
+
+fn cutoff_score(entry: &Entry, window: Window, ply: usize) -> Option<i32> {
+    let score = score_from_table(entry.score, ply);
+    let is_enough = match entry.bound {
+        Bound::Exact => true,
+        Bound::Lower => score >= window.beta,
+        Bound::Upper => score <= window.alpha,
+    };
+    is_enough.then_some(score)
+}
+
+fn refine_eval(eval: i32, entry: &Entry, ply: usize) -> i32 {
+    let score = score_from_table(entry.score, ply);
+    match entry.bound {
+        Bound::Exact => score,
+        Bound::Lower => score.max(eval),
+        Bound::Upper => score.min(eval),
+    }
+}
+
+fn score_without_moves(pos: &Position, ply: usize) -> i32 {
+    if pos.in_check() {
+        -MATE + ply as i32
+    } else {
+        DRAW
+    }
+}
+
+fn tablebase_score(pos: &Position, ply: usize, wdl: Wdl) -> i32 {
+    if !movegen::has_legal_move(pos) {
+        return score_without_moves(pos, ply);
+    }
+    match wdl {
+        Wdl::Loss => -TB_WIN,
+        Wdl::Draw => DRAW,
+        Wdl::Win => TB_WIN,
+    }
+}

@@ -1,38 +1,68 @@
-use requin::{play_game_ai, play_game_pvp, run_uci};
+use std::process::ExitCode;
+use std::time::Instant;
 
-use structopt::StructOpt;
+use requin::nnue::Network;
+use requin::position::{Position, START_FEN};
+use requin::uci::Startup;
+use requin::{bench, perft, uci};
 
-#[derive(StructOpt, Debug)]
-#[structopt(
-    name = "requin",
-    about = "A CLI chess program with a chess engine.",
-    version = "1.3.0"
-)]
-struct Opt {
-    #[structopt(
-        short,
-        long,
-        default_value = "uci",
-        help = "Available game modes: 'ai', 'pvp' and 'uci'"
-    )]
-    mode: String,
-    #[structopt(short, long, default_value = "5")]
-    depth: u8,
-    #[structopt(
-        long,
-        default_value = "4",
-        help = "Number of threads to use during move searches"
-    )]
-    num_threads: usize,
+const USAGE: &str = "Usage:
+  requin [--eval-file FILE]                 speak UCI
+  requin [--eval-file FILE] bench [rule50]  search the benchmark positions
+  requin perft DEPTH [FEN]                  count the positions at a depth";
+
+fn env_path(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|path| !path.is_empty())
 }
 
-fn main() {
-    let opt = Opt::from_args();
+fn run_perft(depth: &str, fen: &str) -> Result<(), String> {
+    let depth: u32 = depth.parse().map_err(|_| USAGE)?;
+    let (pos, mut line) = Position::from_fen(fen)?;
+    let start = Instant::now();
+    let mut total = 0;
+    for (m, count) in perft::divide(&pos, &mut line, depth.max(1)) {
+        println!("{m}: {count}");
+        total += count;
+    }
+    println!(
+        "\ntotal: {total}  time={:.3}s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
 
-    match opt.mode.as_str() {
-        "ai" => play_game_ai(false, opt.depth, opt.num_threads),
-        "pvp" => play_game_pvp(),
-        "uci" => run_uci(),
-        _ => panic!("Invalid game mode."),
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (network_path, args) = match args.as_slice() {
+        ["--eval-file", path, rest @ ..] => (Some(path.to_string()), rest),
+        args => (env_path("REQUIN_EVAL_FILE"), args),
+    };
+    let network = || match &network_path {
+        Some(path) => Network::load(path).map_err(|error| format!("EvalFile error: {error}")),
+        None => Ok(Network::default()),
+    };
+    match args {
+        [] => uci::run(Startup {
+            network: network()?,
+            network_path,
+            tablebase_path: env_path("REQUIN_SYZYGY_PATH"),
+        }),
+        ["bench"] => bench::run(&network()?, false),
+        ["bench", "rule50"] => bench::run(&network()?, true),
+        ["perft", depth] => run_perft(depth, START_FEN)?,
+        ["perft", depth, fen] => run_perft(depth, fen)?,
+        _ => return Err(USAGE.to_string()),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
     }
 }
