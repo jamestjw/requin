@@ -2,7 +2,7 @@ use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
 
 use crate::position::{Change, Placed, Position};
-use crate::types::{Colour, MAX_PLY, PieceType, Square, TB_WIN_IN_MAX_PLY};
+use crate::types::{Colour, MAX_PLY, Piece, PieceType, Square, TB_WIN_IN_MAX_PLY};
 
 const DEFAULT_NETWORK: &[u8] = include_bytes!("../networks/oxrequin.nnue");
 
@@ -12,6 +12,13 @@ const OUTPUT_SCALE: i32 = 4096;
 const CENTIPAWN_SCALE: i32 = 200;
 const MAX_ACCUMULATOR_SCALE: i32 = 8192;
 const LANE: usize = 32;
+
+// Rows are sorted by kind, then colour, then square, so Black sees a feature with its
+// colour and rank bits flipped. All rows past the inputs are zero, which makes room
+// for a missing piece that both sides can look up.
+const PERSPECTIVES: [u16; 2] = [0, 0b111_1000];
+const NO_FEATURE: u16 = INPUTS as u16;
+const ROWS: usize = INPUTS + 128;
 
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
@@ -26,7 +33,7 @@ struct Output {
 pub struct Network {
     lanes: usize,
     scale: i16,
-    features: Box<[Lane]>,
+    rows: Box<[Lane]>,
     hidden_bias: Box<[Lane]>,
     outputs: Box<[Output]>,
     fingerprint: String,
@@ -37,6 +44,18 @@ fn to_lanes(weights: &[i16]) -> Box<[Lane]> {
         panic!("a network width is a whole number of lanes");
     };
     lanes.iter().copied().map(Lane).collect()
+}
+
+fn to_rows(inputs: &[i16], width: usize) -> Box<[Lane]> {
+    let mut rows = vec![0; ROWS * width];
+    for (piece, block) in Piece::ALL.into_iter().zip(inputs.chunks_exact(64 * width)) {
+        let first = feature(Placed {
+            piece,
+            sq: Square::from_index(0),
+        });
+        rows[usize::from(first) * width..][..64 * width].copy_from_slice(block);
+    }
+    to_lanes(&rows)
 }
 
 impl Default for Network {
@@ -86,7 +105,7 @@ impl Network {
         if !fits_accumulator(&weights, width) {
             return Err("unsafe NNUE accumulator range");
         }
-        let (features, rest) = weights.split_at(INPUTS * width);
+        let (inputs, rest) = weights.split_at(INPUTS * width);
         let (hidden_bias, output_weights) = rest.split_at(width);
         let outputs = output_weights
             .chunks_exact(2 * width)
@@ -100,7 +119,7 @@ impl Network {
         Ok(Network {
             lanes: width / LANE,
             scale: scale as i16,
-            features: to_lanes(features),
+            rows: to_rows(inputs, width),
             hidden_bias: to_lanes(hidden_bias),
             outputs,
             fingerprint: Blake2b::<U32>::digest(bytes)
@@ -112,28 +131,6 @@ impl Network {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
-    }
-
-    fn row(&self, index: usize) -> &[Lane] {
-        &self.features[index * self.lanes..][..self.lanes]
-    }
-
-    fn apply(&self, change: &Change, perspective: Colour, parent: &[Lane], child: &mut [Lane]) {
-        let row = |placed: Placed| self.row(feature(placed, perspective));
-        let (left, arrived) = (row(change.left), row(change.arrived));
-        match (change.also_left, change.also_arrived) {
-            (Some(also_left), Some(also_arrived)) => combine(
-                child,
-                [parent, arrived, row(also_arrived), left, row(also_left)],
-                |[p, a, b, l, m]| p + a + b - l - m,
-            ),
-            (Some(also_left), None) => combine(
-                child,
-                [parent, arrived, left, row(also_left)],
-                |[p, a, l, m]| p + a - l - m,
-            ),
-            (None, _) => combine(child, [parent, arrived, left], |[p, a, l]| p + a - l),
-        }
     }
 
     // Each count of pieces from 6 to 32 has its own output in a network with 27.
@@ -233,19 +230,38 @@ fn to_internal(centipawns: i32) -> i32 {
     magnitude.min(TB_WIN_IN_MAX_PLY - 1) * centipawns.signum()
 }
 
-fn feature(Placed { piece, sq }: Placed, perspective: Colour) -> usize {
-    match perspective {
-        Colour::White => piece.index() * 64 + sq.index(),
-        Colour::Black => (piece.index() + 6) % 12 * 64 + sq.flip_rank().index(),
+fn feature(Placed { piece, sq }: Placed) -> u16 {
+    ((piece.kind().index() * 2 + piece.colour().index()) * 64 + sq.index()) as u16
+}
+
+#[derive(Clone, Copy)]
+struct Edit {
+    left: [u16; 2],
+    arrived: [u16; 2],
+}
+
+impl Edit {
+    const NOTHING: Edit = Edit {
+        left: [NO_FEATURE; 2],
+        arrived: [NO_FEATURE; 2],
+    };
+
+    fn new(change: Change) -> Edit {
+        let optional = |placed: Option<Placed>| placed.map_or(NO_FEATURE, feature);
+        Edit {
+            left: [feature(change.left), optional(change.also_left)],
+            arrived: [feature(change.arrived), optional(change.also_arrived)],
+        }
     }
 }
 
-// The hidden sums of each position on the current line. `enter` only notes the
-// change, and `evaluate` catches up from the last ply with known sums.
+// The hidden sums of each position on the current line, first for White and then for
+// Black. `enter` only notes the change, and `evaluate` catches up from the last ply
+// with known sums.
 pub struct Accumulators<'a> {
     network: &'a Network,
     sums: Box<[Lane]>,
-    changes: [Option<Change>; MAX_PLY + 1],
+    edits: [Edit; MAX_PLY + 1],
     ready: usize,
 }
 
@@ -253,45 +269,55 @@ impl<'a> Accumulators<'a> {
     pub fn new(network: &'a Network, root: &Position) -> Accumulators<'a> {
         let lanes = network.lanes;
         let mut sums = vec![Lane([0; LANE]); (MAX_PLY + 1) * 2 * lanes].into_boxed_slice();
-        for (perspective, sums) in Colour::ALL.into_iter().zip(sums.chunks_exact_mut(lanes)) {
+        for (perspective, sums) in PERSPECTIVES.into_iter().zip(sums.chunks_exact_mut(lanes)) {
             sums.copy_from_slice(&network.hidden_bias);
             for sq in Square::all() {
                 if let Some(piece) = root.piece_on(sq) {
-                    let row = network.row(feature(Placed { piece, sq }, perspective));
-                    for (sums, row) in sums.iter_mut().zip(row) {
-                        for (sum, weight) in sums.0.iter_mut().zip(row.0) {
-                            *sum += weight;
-                        }
-                    }
+                    let row = usize::from(feature(Placed { piece, sq }) ^ perspective);
+                    add(sums, &network.rows[row * lanes..]);
                 }
             }
         }
         Accumulators {
             network,
             sums,
-            changes: [None; MAX_PLY + 1],
+            edits: [Edit::NOTHING; MAX_PLY + 1],
             ready: 0,
         }
     }
 
     pub fn enter(&mut self, ply: usize, change: Option<Change>) {
-        self.changes[ply] = change;
+        self.edits[ply] = change.map_or(Edit::NOTHING, Edit::new);
         self.ready = self.ready.min(ply - 1);
     }
 
     fn update(&mut self, ply: usize) {
-        let network = self.network;
-        let lanes = network.lanes;
-        let (known, unknown) = self.sums.split_at_mut(ply * 2 * lanes);
-        let (white_parent, black_parent) = known[(ply - 1) * 2 * lanes..].split_at(lanes);
-        let (white, black) = unknown[..2 * lanes].split_at_mut(lanes);
-        let Some(change) = &self.changes[ply] else {
-            white.copy_from_slice(white_parent);
-            black.copy_from_slice(black_parent);
-            return;
-        };
-        network.apply(change, Colour::White, white_parent, white);
-        network.apply(change, Colour::Black, black_parent, black);
+        match self.network.lanes {
+            4 => self.update_lanes::<4>(ply),
+            8 => self.update_lanes::<8>(ply),
+            16 => self.update_lanes::<16>(ply),
+            _ => unreachable!("decoding checks the width"),
+        }
+    }
+
+    fn update_lanes<const N: usize>(&mut self, ply: usize) {
+        let rows = self.network.rows.as_chunks::<N>().0;
+        let (known, unknown) = self.sums.as_chunks_mut::<N>().0.split_at_mut(2 * ply);
+        let Edit { left, arrived } = self.edits[ply];
+        for (i, perspective) in PERSPECTIVES.into_iter().enumerate() {
+            let row = |feature: u16| &rows[usize::from(feature ^ perspective)];
+            let [left, also_left] = left.map(row);
+            let parent = &known[2 * ply - 2 + i];
+            let child = &mut unknown[i];
+            combine(
+                child,
+                [parent, row(arrived[0]), left, also_left],
+                |[p, a, l, m]| p + a - l - m,
+            );
+            if arrived[1] != NO_FEATURE {
+                add(child, row(arrived[1]));
+            }
+        }
     }
 
     pub fn evaluate(&mut self, ply: usize, pos: &Position) -> i32 {
@@ -313,11 +339,22 @@ impl<'a> Accumulators<'a> {
     }
 }
 
-fn combine<const N: usize>(out: &mut [Lane], inputs: [&[Lane]; N], f: impl Fn([i16; N]) -> i16) {
+fn combine<const N: usize, const M: usize>(
+    out: &mut [Lane; N],
+    inputs: [&[Lane; N]; M],
+    f: impl Fn([i16; M]) -> i16,
+) {
     for (i, out) in out.iter_mut().enumerate() {
-        let inputs = inputs.map(|input| &input[i].0);
         for (j, out) in out.0.iter_mut().enumerate() {
-            *out = f(inputs.map(|input| input[j]));
+            *out = f(inputs.map(|input| input[i].0[j]));
+        }
+    }
+}
+
+fn add(sums: &mut [Lane], row: &[Lane]) {
+    for (sums, row) in sums.iter_mut().zip(row) {
+        for (sum, weight) in sums.0.iter_mut().zip(row.0) {
+            *sum += weight;
         }
     }
 }
