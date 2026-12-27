@@ -91,6 +91,31 @@ fn matches_the_integer_predictions_of_the_trainer() {
 }
 
 #[test]
+fn dot_products_match_the_portable_version_at_the_extremes() {
+    let mut random = Random(126);
+    let extremes = [i16::MIN, -1, 0, 1, 31, 32, 1023, 1024, 1025, i16::MAX];
+    for scale in [1, 512, 1024, 2048, 8192] {
+        for lanes in [4, 8, 16] {
+            let mut lane = || Lane([0; LANE].map(|_| random.pick(&extremes).unwrap()));
+            let sums: Vec<Lane> = (0..lanes).map(|_| lane()).collect();
+            let weights: Vec<Lane> = (0..lanes).map(|_| lane()).collect();
+            let all = |value| vec![Lane([value; LANE]); lanes];
+            for (sums, weights) in [
+                (sums, weights),
+                (all(scale), all(i16::MIN)),
+                (all(scale), all(i16::MAX)),
+                (all(scale - 1), all(i16::MIN)),
+            ] {
+                assert_eq!(
+                    screlu_dot(&sums, &weights, scale),
+                    portable_screlu_dot(&sums, &weights, scale)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn malformed_networks_are_rejected() {
     let good = BLANK.bytes();
     assert!(Network::decode(&good).is_ok());

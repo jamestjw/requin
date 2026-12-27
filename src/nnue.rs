@@ -118,6 +118,24 @@ impl Network {
         &self.features[index * self.lanes..][..self.lanes]
     }
 
+    fn apply(&self, change: &Change, perspective: Colour, parent: &[Lane], child: &mut [Lane]) {
+        let row = |placed: Placed| self.row(feature(placed, perspective));
+        let (left, arrived) = (row(change.left), row(change.arrived));
+        match (change.also_left, change.also_arrived) {
+            (Some(also_left), Some(also_arrived)) => combine(
+                child,
+                [parent, arrived, row(also_arrived), left, row(also_left)],
+                |[p, a, b, l, m]| p + a + b - l - m,
+            ),
+            (Some(also_left), None) => combine(
+                child,
+                [parent, arrived, left, row(also_left)],
+                |[p, a, l, m]| p + a - l - m,
+            ),
+            (None, _) => combine(child, [parent, arrived, left], |[p, a, l]| p + a - l),
+        }
+    }
+
     // Each count of pieces from 6 to 32 has its own output in a network with 27.
     fn output(&self, pieces: usize) -> &Output {
         &self.outputs[pieces.saturating_sub(6) * self.outputs.len() / 27]
@@ -147,6 +165,15 @@ fn fits_accumulator(weights: &[i16], width: usize) -> bool {
 }
 
 fn screlu_dot(sums: &[Lane], weights: &[Lane], scale: i16) -> i64 {
+    #[cfg(target_arch = "x86_64")]
+    if scale <= avx2::MAX_SCALE && is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU supports AVX2.
+        return unsafe { avx2::screlu_dot(sums, weights, scale) };
+    }
+    portable_screlu_dot(sums, weights, scale)
+}
+
+fn portable_screlu_dot(sums: &[Lane], weights: &[Lane], scale: i16) -> i64 {
     let mut total = 0;
     for (sums, weights) in sums.iter().zip(weights) {
         for (&sum, &weight) in sums.0.iter().zip(&weights.0) {
@@ -155,6 +182,50 @@ fn screlu_dot(sums: &[Lane], weights: &[Lane], scale: i16) -> i64 {
         }
     }
     total
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use std::arch::x86_64::*;
+
+    use super::Lane;
+
+    // A squared activation splits into ten low bits and a high part that both fit in
+    // 16 bits. No sum over 512 neurons can then overflow 32 bits.
+    pub const MAX_SCALE: i16 = 1 << LOW_BITS;
+    const LOW_BITS: i32 = 10;
+    const HIGH_SHIFT: i32 = (16 - LOW_BITS) / 2;
+
+    #[target_feature(enable = "avx2")]
+    fn halves(lane: &Lane) -> [__m256i; 2] {
+        // SAFETY: a lane has the size of two vectors and any bits are valid integers.
+        unsafe { std::mem::transmute::<Lane, [__m256i; 2]>(*lane) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    fn total(sums: __m256i) -> i64 {
+        // SAFETY: both types are 32 bytes long and any bits are valid integers.
+        let sums = unsafe { std::mem::transmute::<__m256i, [i32; 8]>(sums) };
+        sums.into_iter().map(i64::from).sum()
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub fn screlu_dot(sums: &[Lane], weights: &[Lane], scale: i16) -> i64 {
+        let (zero, scale) = (_mm256_setzero_si256(), _mm256_set1_epi16(scale));
+        let low_mask = _mm256_set1_epi16(MAX_SCALE - 1);
+        let (mut high_sums, mut low_sums) = (zero, zero);
+        for (sums, weights) in sums.iter().zip(weights) {
+            for (sums, weights) in halves(sums).into_iter().zip(halves(weights)) {
+                let active = _mm256_min_epi16(_mm256_max_epi16(sums, zero), scale);
+                let shifted = _mm256_slli_epi16::<HIGH_SHIFT>(active);
+                let high = _mm256_mulhi_epi16(shifted, shifted);
+                let low = _mm256_and_si256(_mm256_mullo_epi16(active, active), low_mask);
+                high_sums = _mm256_add_epi32(high_sums, _mm256_madd_epi16(high, weights));
+                low_sums = _mm256_add_epi32(low_sums, _mm256_madd_epi16(low, weights));
+            }
+        }
+        (total(high_sums) << LOW_BITS) + total(low_sums)
+    }
 }
 
 fn to_internal(centipawns: i32) -> i32 {
@@ -212,34 +283,15 @@ impl<'a> Accumulators<'a> {
         let network = self.network;
         let lanes = network.lanes;
         let (known, unknown) = self.sums.split_at_mut(ply * 2 * lanes);
-        let parent = &known[(ply - 1) * 2 * lanes..];
-        let child = &mut unknown[..2 * lanes];
-        let Some(change) = self.changes[ply] else {
-            child.copy_from_slice(parent);
+        let (white_parent, black_parent) = known[(ply - 1) * 2 * lanes..].split_at(lanes);
+        let (white, black) = unknown[..2 * lanes].split_at_mut(lanes);
+        let Some(change) = &self.changes[ply] else {
+            white.copy_from_slice(white_parent);
+            black.copy_from_slice(black_parent);
             return;
         };
-        for (perspective, (child, parent)) in Colour::ALL.into_iter().zip(
-            child
-                .chunks_exact_mut(lanes)
-                .zip(parent.chunks_exact(lanes)),
-        ) {
-            let row = |placed| network.row(feature(placed, perspective));
-            let (left, arrived) = (row(change.left), row(change.arrived));
-            match (change.also_left, change.also_arrived) {
-                (None, None) => combine(child, [parent, arrived, left], |[p, a, l]| p + a - l),
-                (Some(also_left), None) => combine(
-                    child,
-                    [parent, arrived, left, row(also_left)],
-                    |[p, a, l, m]| p + a - l - m,
-                ),
-                (None, Some(_)) => unreachable!("a second piece only moves in castling"),
-                (Some(also_left), Some(also_arrived)) => combine(
-                    child,
-                    [parent, arrived, row(also_arrived), left, row(also_left)],
-                    |[p, a, b, l, m]| p + a + b - l - m,
-                ),
-            }
-        }
+        network.apply(change, Colour::White, white_parent, white);
+        network.apply(change, Colour::Black, black_parent, black);
     }
 
     pub fn evaluate(&mut self, ply: usize, pos: &Position) -> i32 {
