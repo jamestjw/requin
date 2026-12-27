@@ -10,6 +10,8 @@ description = "NNUE chess engine, ported from OxRequin"
 [dependencies]
 arrayvec = "0.7"
 blake2 = "0.10"
+shakmaty = "0.30"
+shakmaty-syzygy = { version = "0.28.1", features = ["mmap"] }
 
 [profile.release]
 lto = "fat"
