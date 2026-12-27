@@ -1,7 +1,7 @@
 use arrayvec::ArrayVec;
 
 use crate::history::History;
-use crate::movegen::{self, MoveList, Wanted};
+use crate::movegen::{self, Wanted};
 use crate::position::Position;
 use crate::types::{Move, MoveKind, Piece, PieceType};
 
@@ -41,30 +41,43 @@ impl Stage {
     }
 }
 
-// Moves to try from best to worst. Each one packs its score, a tiebreak and the move
-// into an integer, so comparing integers orders the moves.
+// A move packed under its score and a tiebreak, so comparing integers orders moves.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct RankedMove(u64);
+
+impl RankedMove {
+    fn new(m: Move, score: i32, tiebreak: usize) -> RankedMove {
+        let score = (score as u32) ^ (1 << 31);
+        RankedMove(u64::from(score) << 32 | (tiebreak as u64) << 16 | u64::from(m.bits()))
+    }
+
+    fn unpack(self) -> Option<Move> {
+        Move::from_bits(self.0 as u16)
+    }
+}
+
+// Moves to try, from worst to best.
 #[derive(Default)]
-pub struct Ranked(ArrayVec<u64, 256>);
+pub struct Ranked(ArrayVec<RankedMove, 256>);
 
 impl Ranked {
-    fn push(&mut self, m: Move, score: i32, tiebreak: usize) {
-        let score = (score as u32) ^ (1 << 31);
-        self.0
-            .push(u64::from(score) << 32 | (tiebreak as u64) << 16 | u64::from(m.bits()));
-    }
-
-    // Among equal scores, the move generated last comes first.
-    fn later_first(moves: MoveList, score: impl Fn(Move) -> i32) -> Ranked {
-        let mut ranked = Ranked::default();
+    // Skips moves without a score. Among equal scores, the last move comes first.
+    fn fill(&mut self, moves: impl IntoIterator<Item = Move>, score: impl Fn(Move) -> Option<i32>) {
+        self.0.clear();
         for (i, m) in moves.into_iter().enumerate() {
-            ranked.push(m, score(m), i);
+            if let Some(score) = score(m) {
+                self.0.push(RankedMove::new(m, score, i));
+            }
         }
-        ranked.sort();
-        ranked
+        self.0.sort_unstable();
     }
 
-    fn sort(&mut self) {
-        self.0.sort_unstable();
+    fn by_capture(pos: &Position, wanted: Wanted) -> Ranked {
+        let mut ranked = Ranked::default();
+        ranked.fill(movegen::generate(pos, wanted), |m| {
+            Some(capture_score(pos, m))
+        });
+        ranked
     }
 
     pub fn is_empty(&self) -> bool {
@@ -76,9 +89,7 @@ impl Iterator for Ranked {
     type Item = Move;
 
     fn next(&mut self) -> Option<Move> {
-        self.0
-            .pop()
-            .and_then(|ranked| Move::from_bits(ranked as u16))
+        self.0.pop().and_then(RankedMove::unpack)
     }
 }
 
@@ -96,25 +107,23 @@ fn is_good_capture(pos: &Position, m: Move) -> bool {
     m.is_promotion() || pos.see_at_least(m, 1)
 }
 
-pub fn evasions_by_capture(pos: &Position) -> Ranked {
-    Ranked::later_first(movegen::generate(pos, Wanted::Evasions), |m| {
-        capture_score(pos, m)
-    })
+pub fn evasions(pos: &Position) -> Ranked {
+    Ranked::by_capture(pos, Wanted::Evasions)
 }
 
-pub fn winning_captures(pos: &Position) -> Ranked {
-    let mut moves = movegen::generate(pos, Wanted::Captures);
-    moves.retain(|m| match m.kind() {
+pub fn captures(pos: &Position) -> Ranked {
+    Ranked::by_capture(pos, Wanted::Captures)
+}
+
+pub fn direct_checks(pos: &Position) -> Ranked {
+    Ranked::by_capture(pos, Wanted::DirectChecks)
+}
+
+pub fn wins_a_pawn(pos: &Position, capture: Move) -> bool {
+    match capture.kind() {
         MoveKind::Promotion(to) => to == PieceType::Queen,
-        _ => pos.see_at_least(*m, PieceType::Pawn.value()),
-    });
-    Ranked::later_first(moves, |m| capture_score(pos, m))
-}
-
-pub fn safe_checks(pos: &Position) -> Ranked {
-    let mut moves = movegen::generate(pos, Wanted::DirectChecks);
-    moves.retain(|m| pos.see_at_least(*m, 0));
-    Ranked::later_first(moves, |m| capture_score(pos, m))
+        _ => pos.see_at_least(capture, PieceType::Pawn.value()),
+    }
 }
 
 pub struct MovePicker {
@@ -122,28 +131,30 @@ pub struct MovePicker {
     hash_move: Option<Move>,
     killers: Killers,
     current: Ranked,
-    bad_captures: Ranked,
+    bad_captures: ArrayVec<RankedMove, 256>,
 }
 
 impl MovePicker {
     pub fn new(hash_move: Option<Move>, killers: Killers) -> MovePicker {
-        let mut current = Ranked::default();
-        if let Some(m) = hash_move {
-            current.push(m, 0, 0);
-        }
-        MovePicker {
+        let mut picker = MovePicker {
             stage: Stage::Hash,
             hash_move,
             killers,
-            current,
-            bad_captures: Ranked::default(),
-        }
+            current: Ranked::default(),
+            bad_captures: ArrayVec::new(),
+        };
+        picker.current.fill(hash_move, |_| Some(0));
+        picker
     }
 
     pub fn next(&mut self, pos: &Position, history: &History) -> Option<(Stage, Move)> {
         loop {
-            if let Some(m) = self.current.next() {
-                return Some((self.stage, m));
+            while let Some(ranked) = self.current.0.pop() {
+                let m = ranked.unpack()?;
+                if self.stage != Stage::GoodCaptures || is_good_capture(pos, m) {
+                    return Some((self.stage, m));
+                }
+                self.bad_captures.push(ranked);
             }
             self.stage = match self.stage {
                 Stage::Hash if pos.in_check() => Stage::Evasions,
@@ -158,56 +169,44 @@ impl MovePicker {
     }
 
     fn fill(&mut self, pos: &Position, history: &History) {
-        let is_hash = |m: Move| self.hash_move == Some(m);
+        let is_hash = |m| self.hash_move == Some(m);
         let quiet_score = |m| history.get(m, pos.moved_piece(m));
         match self.stage {
             Stage::Hash => {}
             Stage::Evasions => {
-                let mut moves = movegen::generate(pos, Wanted::Evasions);
-                moves.retain(|m| !is_hash(*m));
-                self.current = Ranked::later_first(moves, |m| {
-                    if !pos.is_capture(m) {
-                        quiet_score(m)
-                    } else if is_good_capture(pos, m) {
-                        GOOD_CAPTURE + capture_score(pos, m)
-                    } else {
-                        -GOOD_CAPTURE + capture_score(pos, m)
-                    }
+                let moves = movegen::generate(pos, Wanted::Evasions);
+                self.current.fill(moves, |m| {
+                    (!is_hash(m)).then(|| {
+                        if !pos.is_capture(m) {
+                            quiet_score(m)
+                        } else if is_good_capture(pos, m) {
+                            GOOD_CAPTURE + capture_score(pos, m)
+                        } else {
+                            -GOOD_CAPTURE + capture_score(pos, m)
+                        }
+                    })
                 });
             }
             Stage::GoodCaptures => {
                 let moves = movegen::generate(pos, Wanted::Captures);
-                for (i, m) in moves.into_iter().rev().enumerate() {
-                    if is_hash(m) {
-                        continue;
-                    }
-                    let bucket = if is_good_capture(pos, m) {
-                        &mut self.current
-                    } else {
-                        &mut self.bad_captures
-                    };
-                    bucket.push(m, capture_score(pos, m), i);
-                }
-                self.current.sort();
-                self.bad_captures.sort();
+                self.current.fill(moves.into_iter().rev(), |m| {
+                    (!is_hash(m)).then(|| capture_score(pos, m))
+                });
             }
-            Stage::Killers => {
-                for (i, &m) in self.killers.iter().enumerate() {
-                    let is_usable = !is_hash(m)
-                        && !pos.is_capture(m)
-                        && !m.is_promotion()
-                        && pos.is_playable(m);
-                    if is_usable {
-                        self.current.push(m, 0, i);
-                    }
-                }
-            }
+            Stage::Killers => self.current.fill(self.killers.iter().copied(), |m| {
+                let is_quiet = !pos.is_capture(m) && !m.is_promotion();
+                (is_quiet && !is_hash(m) && pos.is_playable(m)).then_some(0)
+            }),
             Stage::Quiets => {
-                let mut moves = movegen::generate(pos, Wanted::Quiets);
-                moves.retain(|m| !is_hash(*m) && !self.killers.contains(m));
-                self.current = Ranked::later_first(moves, quiet_score);
+                let moves = movegen::generate(pos, Wanted::Quiets);
+                self.current.fill(moves, |m| {
+                    (!is_hash(m) && !self.killers.contains(&m)).then(|| quiet_score(m))
+                });
             }
-            Stage::BadCaptures => self.current = std::mem::take(&mut self.bad_captures),
+            Stage::BadCaptures => {
+                let worst_first = self.bad_captures.iter().rev().copied();
+                self.current.0.extend(worst_first);
+            }
         }
     }
 }

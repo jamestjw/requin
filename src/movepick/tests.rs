@@ -22,7 +22,10 @@ fn pick_all(pos: &Position, hash_move: Option<Move>, killers: Killers) -> Vec<Mo
 
 #[test]
 fn quiescence_checks_are_direct_and_safe() {
-    let checks = |fen| names(safe_checks(&load(fen).0));
+    let checks = |fen| {
+        let pos = load(fen).0;
+        names(direct_checks(&pos).filter(|&m| pos.see_at_least(m, 0)))
+    };
     let queen = checks("7k/5Q2/8/8/8/8/8/K7 w - - 0 1");
     assert!(queen.contains(&"f7f8".to_string()));
     assert!(!queen.contains(&"f7g7".to_string()));
@@ -58,13 +61,16 @@ fn every_legal_move_is_picked_once() {
 
 #[test]
 fn captures_are_tried_by_victim_then_attacker() {
-    let captures = |fen| names(winning_captures(&load(fen).0));
+    let winning = |fen| {
+        let pos = load(fen).0;
+        names(captures(&pos).filter(|&m| wins_a_pawn(&pos, m)))
+    };
     assert_eq!(
         captures("6k1/8/5q2/2p5/4N3/8/8/6K1 w - - 0 1"),
         ["e4f6", "e4c5"]
     );
-    assert_eq!(captures("6k1/8/8/3q4/Q3P3/8/8/6K1 w - - 0 1"), ["e4d5"]);
-    assert_eq!(captures("k7/4P3/3p4/8/2Q5/8/8/7K w - - 0 1"), ["e7e8q"]);
+    assert_eq!(winning("6k1/8/8/3q4/Q3P3/8/8/6K1 w - - 0 1"), ["e4d5"]);
+    assert_eq!(winning("k7/4P3/3p4/8/2Q5/8/8/7K w - - 0 1"), ["e7e8q"]);
 }
 
 #[test]

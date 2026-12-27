@@ -7,7 +7,7 @@ use arrayvec::ArrayVec;
 
 use crate::history::History;
 use crate::movegen;
-use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
+use crate::movepick::{self, Killers, MovePicker, Stage};
 use crate::nnue::{Accumulators, Network};
 use crate::position::{Line, Position};
 use crate::syzygy::{Tablebase, Wdl};
@@ -782,7 +782,7 @@ impl<'a> Worker<'a> {
             return Ok(DRAW);
         }
         if pos.in_check() {
-            let evasions = movepick::evasions_by_capture(pos);
+            let evasions = movepick::evasions(pos);
             if evasions.is_empty() {
                 return Ok(-MATE + ply as i32);
             }
@@ -807,20 +807,20 @@ impl<'a> Worker<'a> {
             return Ok(window.alpha);
         }
         let plies = quiet_check_plies - 1;
-        let captures = movepick::winning_captures(pos);
+        let captures = movepick::captures(pos).filter(|&m| movepick::wins_a_pawn(pos, m));
         window.alpha =
             self.search_captures(pos, captures, window, ply, plies, QUIESCENCE_CHECK_DEPTH)?;
         if window.alpha >= window.beta || quiet_check_plies <= 0 {
             return Ok(window.alpha);
         }
-        let checks = movepick::safe_checks(pos);
+        let checks = movepick::direct_checks(pos).filter(|&m| pos.see_at_least(m, 0));
         self.search_captures(pos, checks, window, ply, plies, QUIESCENCE_CHECK_DEPTH)
     }
 
     fn search_captures(
         &mut self,
         pos: &Position,
-        moves: Ranked,
+        moves: impl Iterator<Item = Move>,
         mut window: Window,
         ply: usize,
         quiet_check_plies: i32,
