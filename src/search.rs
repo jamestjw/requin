@@ -917,3 +917,6 @@ fn tablebase_score(pos: &Position, ply: usize, wdl: Wdl) -> i32 {
         Wdl::Win => TB_WIN,
     }
 }
+
+#[cfg(test)]
+mod tests;

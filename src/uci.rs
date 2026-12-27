@@ -326,3 +326,6 @@ fn format_info(info: &Info) -> String {
         pv.join(" "),
     )
 }
+
+#[cfg(test)]
+mod tests;

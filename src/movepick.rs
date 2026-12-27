@@ -211,3 +211,6 @@ impl MovePicker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

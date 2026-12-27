@@ -820,3 +820,6 @@ fn mix_rule50(key: u64, rule50: u32) -> u64 {
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407)
 }
+
+#[cfg(test)]
+mod tests;

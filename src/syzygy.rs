@@ -41,7 +41,7 @@ impl Tablebase {
     }
 
     pub fn probe(&self, pos: &Position) -> Option<Wdl> {
-        if pos.occupied().count() as usize > self.max_pieces
+        if pos.occupied().count() > self.max_pieces
             || pos.rule50() != 0
             || pos.has_castling_rights()
         {
@@ -87,3 +87,6 @@ fn chess(pos: &Position) -> Option<Chess> {
         .or_else(PositionError::ignore_impossible_check)
         .ok()
 }
+
+#[cfg(test)]
+mod tests;

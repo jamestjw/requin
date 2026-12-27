@@ -9,6 +9,8 @@ pub mod perft;
 pub mod position;
 pub mod search;
 pub mod syzygy;
+#[cfg(test)]
+mod testing;
 pub mod time;
 pub mod tt;
 pub mod types;

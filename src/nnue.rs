@@ -269,3 +269,6 @@ fn combine<const N: usize>(out: &mut [Lane], inputs: [&[Lane]; N], f: impl Fn([i
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
