@@ -62,9 +62,13 @@ pub struct Ranked(ArrayVec<RankedMove, 256>);
 
 impl Ranked {
     // Skips moves without a score. Among equal scores, the last move comes first.
-    fn fill(&mut self, moves: impl IntoIterator<Item = Move>, score: impl Fn(Move) -> Option<i32>) {
+    fn fill<'a>(
+        &mut self,
+        moves: impl IntoIterator<Item = &'a Move>,
+        score: impl Fn(Move) -> Option<i32>,
+    ) {
         self.0.clear();
-        for (i, m) in moves.into_iter().enumerate() {
+        for (i, &m) in moves.into_iter().enumerate() {
             if let Some(score) = score(m) {
                 self.0.push(RankedMove::new(m, score, i));
             }
@@ -74,7 +78,7 @@ impl Ranked {
 
     pub fn fill_by_capture(&mut self, pos: &Position, wanted: Wanted) {
         let moves = movegen::generate(pos, wanted);
-        self.fill(moves, |m| Some(capture_score(pos, m)));
+        self.fill(&moves, |m| Some(capture_score(pos, m)));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -128,7 +132,7 @@ impl MovePicker {
             current: Ranked::default(),
             bad_captures: ArrayVec::new(),
         };
-        picker.current.fill(hash_move, |_| Some(0));
+        picker.current.fill(&hash_move, |_| Some(0));
         picker
     }
 
@@ -160,7 +164,7 @@ impl MovePicker {
             Stage::Hash => {}
             Stage::Evasions => {
                 let moves = movegen::generate(pos, Wanted::Evasions);
-                self.current.fill(moves, |m| {
+                self.current.fill(&moves, |m| {
                     (!is_hash(m)).then(|| {
                         if !pos.is_capture(m) {
                             quiet_score(m)
@@ -174,17 +178,17 @@ impl MovePicker {
             }
             Stage::GoodCaptures => {
                 let moves = movegen::generate(pos, Wanted::Captures);
-                self.current.fill(moves.into_iter().rev(), |m| {
+                self.current.fill(moves.iter().rev(), |m| {
                     (!is_hash(m)).then(|| capture_score(pos, m))
                 });
             }
-            Stage::Killers => self.current.fill(self.killers.iter().copied(), |m| {
+            Stage::Killers => self.current.fill(&self.killers, |m| {
                 let is_quiet = !pos.is_capture(m) && !m.is_promotion();
                 (is_quiet && !is_hash(m) && pos.is_playable(m)).then_some(0)
             }),
             Stage::Quiets => {
                 let moves = movegen::generate(pos, Wanted::Quiets);
-                self.current.fill(moves, |m| {
+                self.current.fill(&moves, |m| {
                     (!is_hash(m) && !self.killers.contains(&m)).then(|| quiet_score(m))
                 });
             }

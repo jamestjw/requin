@@ -26,12 +26,12 @@ pub enum Wanted {
     All,
 }
 
-struct Generator<'a> {
+struct Generator<'a, 'm> {
     pos: &'a Position,
     wanted: Wanted,
     // Where a piece other than the king may land.
     target: Bitboard,
-    moves: MoveList,
+    moves: &'m mut MoveList,
 }
 
 pub fn legal(pos: &Position) -> MoveList {
@@ -53,11 +53,12 @@ pub fn generate(pos: &Position, wanted: Wanted) -> MoveList {
         Wanted::Captures => pos.colour(!us),
         Wanted::Quiets | Wanted::DirectChecks => !pos.occupied(),
     };
+    let mut moves = MoveList::new();
     let mut generator = Generator {
         pos,
         wanted,
         target,
-        moves: MoveList::new(),
+        moves: &mut moves,
     };
     if !pos.checkers().many() {
         generator.add_pawns();
@@ -70,10 +71,10 @@ pub fn generate(pos: &Position, wanted: Wanted) -> MoveList {
         }
     }
     generator.add_king(king);
-    generator.moves
+    moves
 }
 
-impl Generator<'_> {
+impl Generator<'_, '_> {
     fn add_from(&mut self, src: Square, targets: Bitboard) {
         self.moves
             .extend(targets.into_iter().map(|dst| Move::normal(src, dst)));
