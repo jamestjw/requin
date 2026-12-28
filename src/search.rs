@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use arrayvec::ArrayVec;
 
+use crate::endgame;
 use crate::history::History;
 use crate::movegen::{self, MoveList, Wanted};
 use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
@@ -540,6 +541,11 @@ impl<'a> Worker<'a> {
         Ok(-self.search(&child, depth - 1, window.for_opponent(), 1, node)?)
     }
 
+    fn evaluate(&mut self, ply: usize, pos: &Position) -> i32 {
+        endgame::bishop_knight_mate_score(pos)
+            .unwrap_or_else(|| self.accumulators.evaluate(ply, pos))
+    }
+
     fn tick(&mut self, ply: usize) -> Result<(), Stopped> {
         self.deepest_ply = self.deepest_ply.max(ply);
         self.ticks += 1;
@@ -603,7 +609,7 @@ impl<'a> Worker<'a> {
             return Ok(DRAW);
         }
         if ply >= MAX_PLY {
-            return Ok(self.accumulators.evaluate(ply, pos));
+            return Ok(self.evaluate(ply, pos));
         }
         if let Some(wdl) = self.search.engine.tablebase.probe(pos) {
             self.counts.tablebase_hits += 1;
@@ -634,7 +640,7 @@ impl<'a> Worker<'a> {
         let eval = (!in_check).then(|| {
             entry
                 .and_then(|entry| entry.eval)
-                .unwrap_or_else(|| self.accumulators.evaluate(ply, pos))
+                .unwrap_or_else(|| self.evaluate(ply, pos))
         });
         if depth <= 0 {
             return self.quiescence(pos, window, ply, QUIESCENCE_CHECKS, eval);
@@ -821,7 +827,7 @@ impl<'a> Worker<'a> {
                 return Ok(-MATE + ply as i32);
             }
             if ply >= MAX_PLY || plies.evasions <= 0 {
-                return Ok(self.accumulators.evaluate(ply, pos));
+                return Ok(self.evaluate(ply, pos));
             }
             let plies = CheckPlies {
                 quiet_checks: plies.quiet_checks - 1,
@@ -832,7 +838,7 @@ impl<'a> Worker<'a> {
         if !movegen::has_legal_move(pos) {
             return Ok(DRAW);
         }
-        let eval = eval.unwrap_or_else(|| self.accumulators.evaluate(ply, pos));
+        let eval = eval.unwrap_or_else(|| self.evaluate(ply, pos));
         if ply >= MAX_PLY {
             return Ok(eval);
         }

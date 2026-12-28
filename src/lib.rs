@@ -1,6 +1,7 @@
 pub mod attacks;
 pub mod bench;
 pub mod bitboard;
+pub mod endgame;
 pub mod history;
 pub mod movegen;
 pub mod movepick;

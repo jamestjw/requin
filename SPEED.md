@@ -6,23 +6,19 @@ directly.
 
 | Engine | Nodes per second | Instructions per node | Cycles per node |
 | --- | --- | --- | --- |
-| OxRequin `a28d27d` | 1.7 million | 3643 | 2652 |
-| OxRequin `a28d27d` with a 2 MB minor heap | 1.9 million | 3691 | 2286 |
-| Requin | 4.2 million | 1512 | 1015 |
+| OxRequin `v0.1.31` | 1.7 million | 4074 | 2539 |
+| Requin | 4.2 million | 1655 | 987 |
 
 Each number is a median of five runs. Each run searched the ten positions in
-`tools/compare.py` to depth 12, which takes 4.20 million nodes. Other programs
-kept every thread of the Ryzen 7 7800X3D busy, so trust the ratios more than the
-absolute speeds.
+`tools/compare.py` to depth 12, which takes 2.16 million nodes. Other programs
+kept about half of the threads of the Ryzen 7 7800X3D busy, so trust the ratios
+more than the absolute speeds.
 
 To repeat the comparison, run this command with the path of your OxRequin build:
 
 ```sh
 python3 tools/compare.py "OXREQUIN --eval-file networks/oxrequin.nnue" ./target/release/requin
 ```
-
-For the second row, put `env OCAMLRUNPARAM=s=256k` before the path of OxRequin,
-inside the quotes.
 
 ## Most of the gain came from the port itself
 
@@ -45,8 +41,8 @@ changes made the difference:
 
 OxRequin creates new objects on the garbage-collected heap at every node. Requin
 keeps the same data on the stack, where the next node reuses the memory. More of
-its data therefore stays in the L1 cache. OxRequin `a28d27d` misses that cache
-about 100 times per node, and Requin misses it about 30 times. To count the
+its data therefore stays in the L1 cache. OxRequin `v0.1.31` misses that cache
+about 110 times per node, and Requin misses it about 35 times. To count the
 misses, run either engine under `perf stat -e L1-dcache-load-misses:u`.
 
 ## The default heap size hurts OxRequin on a busy machine

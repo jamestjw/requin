@@ -173,6 +173,12 @@ impl Square {
         self.0 >> 3
     }
 
+    pub fn distance(self, other: Square) -> i32 {
+        let files = self.file().abs_diff(other.file());
+        let ranks = self.rank().abs_diff(other.rank());
+        files.max(ranks).into()
+    }
+
     pub const fn flip_rank(self) -> Square {
         Square(self.0 ^ 56)
     }
