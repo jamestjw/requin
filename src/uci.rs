@@ -22,7 +22,7 @@ type Send = Arc<dyn Fn(String) + std::marker::Send + Sync>;
 
 struct Running {
     cancel: Arc<AtomicBool>,
-    endless: Option<Sender<()>>,
+    bestmove_gate: Option<Sender<()>>,
     thread: JoinHandle<()>,
 }
 
@@ -141,10 +141,10 @@ impl Uci {
         let Some(running) = self.running.take() else {
             return;
         };
-        if running.endless.is_some() {
+        if running.bestmove_gate.is_some() {
             running.cancel.store(true, Relaxed);
         }
-        drop(running.endless);
+        drop(running.bestmove_gate);
         if running.thread.join().is_err() {
             panic!("the search thread panicked");
         }
@@ -239,8 +239,8 @@ impl Uci {
         let (network, table) = (self.network.clone(), self.table.clone());
         let (tablebase, threads) = (self.tablebase.clone(), self.threads);
         let is_cancelled = cancel.clone();
-        let (sender, stopped) = channel();
-        let endless = is_endless.then_some(sender);
+        let (sender, gate_opened) = channel();
+        let bestmove_gate = is_endless.then_some(sender);
         let thread = std::thread::spawn(move || {
             let engine = Engine {
                 network: &network,
@@ -253,12 +253,12 @@ impl Uci {
             let best = best.map_or("0000".to_string(), |m| m.to_string());
             // UCI forbids a move from an endless search before `stop`, even after the
             // last depth. The channel closes at once for any other search.
-            let _ = stopped.recv();
+            let _ = gate_opened.recv();
             send(format!("bestmove {best}"));
         });
         self.running = Some(Running {
             cancel,
-            endless,
+            bestmove_gate,
             thread,
         });
     }
