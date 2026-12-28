@@ -30,6 +30,8 @@ const LATE_MOVE_HISTORY_BONUS: i32 = 2000;
 const LATE_QUIET_PRUNING_DEPTH: i32 = 2;
 const LATE_QUIET_PRUNING_INDEX: usize = 4;
 const LOSING_MOVE_MAX_DEPTH: i32 = 8;
+const FUTILITY_MAX_DEPTH: i32 = 8;
+const FUTILITY_MAX_REDUCED_DEPTH: i32 = 5;
 
 const QUIESCENCE_CHECKS: CheckPlies = CheckPlies {
     quiet_checks: 2,
@@ -47,6 +49,18 @@ static LATE_MOVE_REDUCTIONS: LazyLock<Box<[[u8; 256]; MAX_PLY + 1]>> = LazyLock:
     }
     table
 });
+
+fn depth_reduction(depth: i32, index: usize) -> i32 {
+    if depth < LATE_MOVE_MIN_DEPTH || index < LATE_MOVE_MIN_INDEX {
+        return 0;
+    }
+    LATE_MOVE_REDUCTIONS[(depth as usize).min(MAX_PLY)][index.min(255)].into()
+}
+
+fn futility_margin(depth: i32, index: usize) -> Option<i32> {
+    let reduced_depth = (depth - 1 - depth_reduction(depth, index)).max(0);
+    (reduced_depth <= FUTILITY_MAX_REDUCED_DEPTH).then_some(160 + 110 * reduced_depth)
+}
 
 pub struct Stopped;
 
@@ -552,12 +566,10 @@ impl<'a> Worker<'a> {
         index: usize,
         is_pv: bool,
     ) -> i32 {
-        let is_late = depth >= LATE_MOVE_MIN_DEPTH && index >= LATE_MOVE_MIN_INDEX;
-        if !is_late || !is_quiet || pos.in_check() {
+        let reduction = depth_reduction(depth, index);
+        if reduction == 0 || !is_quiet || pos.in_check() {
             return 0;
         }
-        let row = &LATE_MOVE_REDUCTIONS[(depth as usize).min(MAX_PLY)];
-        let reduction = i32::from(row[index.min(255)]);
         let has_good_history = self.history.get(m, pos.moved_piece(m)) >= LATE_MOVE_HISTORY_BONUS;
         (reduction - i32::from(has_good_history) - i32::from(is_pv)).max(0)
     }
@@ -657,6 +669,7 @@ impl<'a> Worker<'a> {
             node == Node::Null && !in_check && depth == LATE_QUIET_PRUNING_DEPTH;
         let may_skip_losing_moves =
             !in_check && depth <= LOSING_MOVE_MAX_DEPTH && has_non_pawn_material;
+        let futility_eval = eval.filter(|_| !is_pv && depth <= FUTILITY_MAX_DEPTH);
         let store = |table: &TranspositionTable, best_move, score, bound| {
             let entry = Entry {
                 depth,
@@ -679,11 +692,17 @@ impl<'a> Worker<'a> {
             let is_quiet = !pos.is_capture(m) && !m.is_promotion();
             let is_late_quiet =
                 may_skip_late_quiets && is_quiet && index >= LATE_QUIET_PRUNING_INDEX;
-            let is_losing = may_skip_losing_moves
-                && index > 0
-                && window.alpha > -TB_WIN_IN_MAX_PLY
-                && loses_material(pos, stage, m, is_quiet, depth);
-            if is_late_quiet || is_losing {
+            let is_futile = || {
+                is_quiet
+                    && futility_eval
+                        .zip(futility_margin(depth, index))
+                        .is_some_and(|(eval, margin)| eval + margin <= window.alpha)
+                    && !pos.gives_check(m)
+            };
+            let is_losing =
+                || may_skip_losing_moves && loses_material(pos, stage, m, is_quiet, depth);
+            let may_skip = index > 0 && window.alpha > -TB_WIN_IN_MAX_PLY;
+            if is_late_quiet || may_skip && (is_futile() || is_losing()) {
                 index += 1;
                 continue;
             }
