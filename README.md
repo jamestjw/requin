@@ -36,10 +36,11 @@ AVX2 for the network when the CPU has it, and it was about 5% slower on a Ryzen
 `--eval-file FILE` and the environment variables `REQUIN_EVAL_FILE` and
 `REQUIN_SYZYGY_PATH` set the defaults for `EvalFile` and `SyzygyPath`.
 
-`go infinite`, or `go` with no limit, searches to depth 128 and sends its move
-after `stop`. A command that has to wait for the search, such as `position` or
-`quit`, also stops it. `nodes`, `mate`, `ponder` and `searchmoves` are not
-supported. A `go` command with only those limits searches to depth 5.
+A `go` command without a depth, a clock or a `movetime` works like
+`go infinite`. It searches to depth 128 and sends its move after `stop`. A
+command that has to wait for the search, such as `position` or `quit`, also
+stops it. The engine ignores `nodes`, `mate`, `ponder` and `searchmoves`, so
+`go nodes 1000` also searches until `stop`.
 
 ## Check a change
 

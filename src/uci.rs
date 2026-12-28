@@ -14,7 +14,6 @@ use crate::time::Clock;
 use crate::tt::{self, TranspositionTable};
 use crate::types::{Colour, MATE, MATE_IN_MAX_PLY, MAX_PLY, Move, PieceType};
 
-const UNKNOWN_LIMIT_DEPTH: i32 = 5;
 const DEFAULT_OVERHEAD: i64 = 30;
 const MAX_OVERHEAD: i64 = 5000;
 const NO_PATH: &str = "<empty>";
@@ -230,15 +229,9 @@ impl Uci {
     fn go(&mut self, args: &[&str]) {
         let (clock, depth) = parse_go(args);
         let budget = clock.budget(self.game.0.side_to_move(), self.overhead);
-        let has_limit = depth.is_some() || budget.is_some();
-        let is_endless = !has_limit && (args.is_empty() || args.contains(&"infinite"));
-        let default_depth = if budget.is_some() || is_endless {
-            MAX_PLY as i32
-        } else {
-            UNKNOWN_LIMIT_DEPTH
-        };
+        let is_endless = depth.is_none() && budget.is_none();
         let limits = Limits {
-            depth: depth.unwrap_or(default_depth),
+            depth: depth.unwrap_or(MAX_PLY as i32),
             budget,
         };
         let cancel = Arc::new(AtomicBool::new(false));

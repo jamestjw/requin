@@ -181,7 +181,13 @@ fn stop_ends_the_search_with_exactly_one_move() {
 #[test]
 fn an_endless_search_goes_deep_and_moves_only_when_told_to() {
     let mut session = Session::new();
-    for go in ["go infinite", "go"] {
+    for go in [
+        "go infinite",
+        "go",
+        "go nodes 1000",
+        "go depth 0",
+        "go wtime abc",
+    ] {
         session.send(&["ucinewgame", go]);
         let start = Instant::now();
         let mut replies = Vec::new();
@@ -229,16 +235,6 @@ fn any_command_that_needs_the_search_to_finish_ends_an_endless_one() {
     session.send(&["go infinite"]);
     assert!(!session.uci.handle("quit"));
     assert_eq!(moves(&session.replies()), 1);
-}
-
-#[test]
-fn limits_that_are_not_supported_still_end_by_themselves() {
-    let mut session = Session::new();
-    for go in ["go nodes 1000", "go mate 3", "go depth 0"] {
-        let replies = session.run(&["ucinewgame", go]);
-        assert_eq!(replies.len(), 6, "{go}");
-        assert_eq!(moves(&replies[5..]), 1, "{go}");
-    }
 }
 
 #[test]
