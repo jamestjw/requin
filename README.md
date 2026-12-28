@@ -1,7 +1,7 @@
 # Requin
 
 Requin is a UCI chess engine written in Rust. It is a port of
-[OxRequin](https://github.com/jamestjw/oxrequin) commit `727bc5d`, and it keeps
+[OxRequin](https://github.com/jamestjw/oxrequin) commit `a28d27d`, and it keeps
 only the NNUE evaluation. It searches the same tree as OxRequin, node for node,
 at about twice the speed.
 
@@ -67,11 +67,12 @@ instructions and cycles per node from `perf`.
 
 ## Speed against OxRequin
 
-Both engines search the same tree, so nodes per second compare directly. These
-are medians of alternating runs with one thread, to depth 12 on the ten
-positions in `tools/compare.py`. Each run is 6.17 million nodes. The machine was
-a Ryzen 7 7800X3D with about half of its threads busy with other work, so
-compare the ratios and not the absolute speeds.
+Both engines search the same tree, so nodes per second compare directly. The
+table uses OxRequin commit `727bc5d`, before both engines gained futility
+pruning. These are medians of alternating runs with one thread, to depth 12 on
+the ten positions in `tools/compare.py`. Each run is 6.17 million nodes. The
+machine was a Ryzen 7 7800X3D with about half of its threads busy with other
+work, so compare the ratios and not the absolute speeds.
 
 | Engine | Nodes per second | Instructions per node | Cycles per node |
 | --- | --- | --- | --- |
@@ -85,6 +86,10 @@ which competes with other programs for the shared cache. When the machine was
 fully loaded, OxRequin fell to 1.5 million nodes per second and Requin to 4.5
 million. With a 2 MB heap (`OCAMLRUNPARAM=s=256k`), OxRequin kept 2.25 million
 under the same load. The heap size made no difference to the table above.
+
+With futility pruning, the same positions need 4.20 million nodes instead of
+6.17 million. On a fully loaded machine, Requin searched 4.2 million nodes per
+second, against 1.7 million for OxRequin and 1.9 million with the 2 MB heap.
 
 ## License
 

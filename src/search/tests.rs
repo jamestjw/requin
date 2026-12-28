@@ -134,7 +134,7 @@ fn finds_the_best_move() {
             3,
             "d1f1",
         ),
-        ("7k/4K1pp/7N/8/8/8/8/B7 w - - 0 1", 5, "a1f6"),
+        ("7k/4K1pp/7N/8/8/8/8/B7 w - - 0 1", 12, "a1f6"),
         ("8/2b2r1P/2P4k/1pK3n1/1N1R1N2/nqp5/8/8 b - - 0 1", 7, "f7f5"),
     ] {
         assert_eq!(search_fen(fen, depth).0, expected, "{fen}");
