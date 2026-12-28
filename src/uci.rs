@@ -2,6 +2,7 @@ use std::io::{BufRead, Write};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use crate::movegen;
@@ -13,7 +14,7 @@ use crate::time::Clock;
 use crate::tt::{self, TranspositionTable};
 use crate::types::{Colour, MATE, MATE_IN_MAX_PLY, MAX_PLY, Move, PieceType};
 
-const DEFAULT_DEPTH: i32 = 5;
+const UNKNOWN_LIMIT_DEPTH: i32 = 5;
 const DEFAULT_OVERHEAD: i64 = 30;
 const MAX_OVERHEAD: i64 = 5000;
 const NO_PATH: &str = "<empty>";
@@ -22,6 +23,7 @@ type Send = Arc<dyn Fn(String) + std::marker::Send + Sync>;
 
 struct Running {
     cancel: Arc<AtomicBool>,
+    endless: Option<Sender<()>>,
     thread: JoinHandle<()>,
 }
 
@@ -137,9 +139,14 @@ impl Uci {
     }
 
     pub fn finish(&mut self) {
-        if let Some(running) = self.running.take()
-            && running.thread.join().is_err()
-        {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        if running.endless.is_some() {
+            running.cancel.store(true, Relaxed);
+        }
+        drop(running.endless);
+        if running.thread.join().is_err() {
             panic!("the search thread panicked");
         }
     }
@@ -223,10 +230,12 @@ impl Uci {
     fn go(&mut self, args: &[&str]) {
         let (clock, depth) = parse_go(args);
         let budget = clock.budget(self.game.0.side_to_move(), self.overhead);
-        let default_depth = if budget.is_some() {
+        let has_limit = depth.is_some() || budget.is_some();
+        let is_endless = !has_limit && (args.is_empty() || args.contains(&"infinite"));
+        let default_depth = if budget.is_some() || is_endless {
             MAX_PLY as i32
         } else {
-            DEFAULT_DEPTH
+            UNKNOWN_LIMIT_DEPTH
         };
         let limits = Limits {
             depth: depth.unwrap_or(default_depth),
@@ -237,6 +246,8 @@ impl Uci {
         let (network, table) = (self.network.clone(), self.table.clone());
         let (tablebase, threads) = (self.tablebase.clone(), self.threads);
         let is_cancelled = cancel.clone();
+        let (sender, stopped) = channel();
+        let endless = is_endless.then_some(sender);
         let thread = std::thread::spawn(move || {
             let engine = Engine {
                 network: &network,
@@ -247,9 +258,16 @@ impl Uci {
             };
             let best = engine.best_move(&game, limits, &mut |info| send(format_info(info)));
             let best = best.map_or("0000".to_string(), |m| m.to_string());
+            // UCI forbids a move from an endless search before `stop`, even after the
+            // last depth. The channel closes at once for any other search.
+            let _ = stopped.recv();
             send(format!("bestmove {best}"));
         });
-        self.running = Some(Running { cancel, thread });
+        self.running = Some(Running {
+            cancel,
+            endless,
+            thread,
+        });
     }
 }
 

@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -57,6 +58,11 @@ fn nodes(replies: &[String]) -> u64 {
     let words: Vec<&str> = replies[replies.len() - 2].split(' ').collect();
     let i = words.iter().position(|&word| word == "nodes").unwrap();
     words[i + 1].parse().unwrap()
+}
+
+fn moves(replies: &[String]) -> usize {
+    let is_move = |line: &&String| line.starts_with("bestmove");
+    replies.iter().filter(is_move).count()
 }
 
 const OPENING_SEARCH: [&str; 2] = ["position startpos moves e2e4", "go depth 4"];
@@ -166,11 +172,73 @@ fn stop_ends_the_search_with_exactly_one_move() {
             .contains(&"readyok".to_string())
     );
     let replies = session.send(&["stop", "stop"]);
-    let is_move = |line: &&String| line.starts_with("bestmove");
-    assert_eq!(replies.iter().filter(is_move).count(), 1);
+    assert_eq!(moves(&replies), 1);
     let replies = session.run(&[FORCED, "go depth 2"]);
     assert_eq!(replies.last().unwrap(), "bestmove h1g2");
     assert!(!session.uci.handle("quit"));
+}
+
+#[test]
+fn an_endless_search_goes_deep_and_moves_only_when_told_to() {
+    let mut session = Session::new();
+    for go in ["go infinite", "go"] {
+        session.send(&["ucinewgame", go]);
+        let start = Instant::now();
+        let mut replies = Vec::new();
+        while !replies
+            .iter()
+            .any(|line: &String| line.starts_with("info depth 7 "))
+        {
+            assert!(start.elapsed() < Duration::from_secs(60), "{replies:?}");
+            std::thread::sleep(Duration::from_millis(1));
+            replies.extend(session.replies());
+        }
+        assert_eq!(moves(&replies), 0);
+        assert_eq!(moves(&session.send(&["stop"])), 1, "{go}");
+    }
+}
+
+#[test]
+fn an_endless_search_with_nothing_left_to_search_waits_for_stop() {
+    let mut session = Session::new();
+    for (fen, best) in [
+        ("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", "bestmove 0000"),
+        ("7k/8/5KQ1/8/8/8/8/8 w - - 0 1", "bestmove g6g7"),
+    ] {
+        session.send(&[&format!("position fen {fen}"), "go infinite"]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(moves(&session.replies()), 0, "{fen}");
+        assert_eq!(session.send(&["stop"]), [best]);
+    }
+}
+
+#[test]
+fn any_command_that_needs_the_search_to_finish_ends_an_endless_one() {
+    for command in [
+        "position startpos",
+        "ucinewgame",
+        "setoption name Hash value 8",
+        "go depth 1",
+    ] {
+        let mut session = Session::new();
+        let replies = session.run(&["go infinite", command]);
+        let expected = 1 + usize::from(command == "go depth 1");
+        assert_eq!(moves(&replies), expected, "{command}");
+    }
+    let mut session = Session::new();
+    session.send(&["go infinite"]);
+    assert!(!session.uci.handle("quit"));
+    assert_eq!(moves(&session.replies()), 1);
+}
+
+#[test]
+fn limits_that_are_not_supported_still_end_by_themselves() {
+    let mut session = Session::new();
+    for go in ["go nodes 1000", "go mate 3", "go depth 0"] {
+        let replies = session.run(&["ucinewgame", go]);
+        assert_eq!(replies.len(), 6, "{go}");
+        assert_eq!(moves(&replies[5..]), 1, "{go}");
+    }
 }
 
 #[test]
