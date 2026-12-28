@@ -1,0 +1,135 @@
+# UCI reference
+
+Requin reads UCI commands on standard input and writes its replies on standard
+output. It ignores commands that this page does not list.
+
+## Command line
+
+| Command | Action |
+| --- | --- |
+| `requin` | Reads UCI commands. |
+| `requin bench` | Searches the benchmark positions. |
+| `requin bench rule50` | Searches some of these positions with several halfmove clocks. |
+| `requin perft DEPTH [FEN]` | Counts the positions at a depth. The default position is the start position. |
+
+To use another network, put `--eval-file FILE` before `bench`, or use it alone.
+
+## Options
+
+Set an option with `setoption name NAME value VALUE`. Option names ignore case.
+Requin limits a number to the range of its option.
+
+| Option | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `Threads` | 1 | 1 to the number of CPU threads | Number of search threads. |
+| `Hash` | 24 | 1 to 32768 | Size of the hash table in MB. A new size clears the table. |
+| `Move Overhead` | 30 | 0 to 5000 | Milliseconds that the engine subtracts from its time for each move. |
+| `EvalFile` | `<empty>` | A path or `<empty>` | Network file. `<empty>` selects the network in the program. |
+| `SyzygyPath` | `<empty>` | Paths or `<empty>` | Directories with Syzygy tables. `<empty>` disables the tables. |
+
+Two environment variables change the defaults. `REQUIN_EVAL_FILE` sets
+`EvalFile`, and `REQUIN_SYZYGY_PATH` sets `SyzygyPath`. `--eval-file` takes
+precedence over `REQUIN_EVAL_FILE`. Every path must be valid UTF-8.
+
+### Network files
+
+`EvalFile` accepts the OxRequin formats `OXNNUE02`, `OXNNUE03`, and `OXNNUE04`.
+A new network clears the hash table, and the engine replies with the BLAKE2b
+hash of the file. If the file is not valid, the engine sends an error and keeps
+the current network.
+
+### Syzygy tables
+
+Separate the directories in `SyzygyPath` with `:`, or with `;` on Windows. The
+engine reads only the win, draw, and loss tables, which are the `.rtbw` files.
+It replies with the largest number of pieces that the tables cover. It skips
+damaged files and reports how many it skipped.
+
+The search looks up a position only if all of these conditions are true:
+
+- The tables cover its number of pieces.
+- Its halfmove clock is zero.
+- Neither side can castle.
+
+## `position`
+
+`position startpos` and `position fen FEN` set the position. Either one accepts
+`moves` and a list of moves. If the FEN or a move is not valid, the engine sends
+an error and keeps the previous position.
+
+A castling move names the start square and the end square of the king, such as
+`e1g1`.
+
+## `go`
+
+All times are in milliseconds.
+
+| Argument | Meaning |
+| --- | --- |
+| `depth` | Depth limit, 1 to 128. |
+| `movetime` | Time for this move. It takes precedence over the clocks. |
+| `wtime`, `btime` | Time left for White and Black. |
+| `winc`, `binc` | Increment for White and Black. The default is 0. |
+| `movestogo` | Moves until the next time control, 1 to 50. The default is 20. |
+| `infinite` | No limit. The engine ignores it if the command has another limit. |
+
+The engine ignores every other argument, including `nodes`, `mate`, `ponder`, and
+`searchmoves`. It also ignores a value that is not valid.
+
+If a `go` command has no valid depth, `movetime`, or clock for the side to move,
+it works like `go infinite`. For example, `go nodes 1000` has no limit. The engine
+then searches to depth 128 at most, and it sends its move only after
+[a command stops the search](#commands-during-a-search).
+
+### Time limits
+
+The engine calculates a soft limit and a hard limit. `overhead` is the value of
+`Move Overhead`, and every division rounds down.
+
+With `movetime`, both limits are `max(1, movetime - overhead)`. With a clock, the
+limits are:
+
+```text
+available = max(1, time - overhead)
+soft = max(1, min(available / movestogo + increment * 3 / 4, available / 2))
+hard = max(soft, min(4 * soft, available / 2))
+```
+
+After each depth, the engine stops if twice the elapsed time reaches the soft
+limit. From depth 5, the engine adjusts a soft limit that is below the hard
+limit:
+
+- A best move that stays the same, or that takes most of the nodes, shortens it.
+- A falling score extends it.
+
+At the hard limit, the engine stops in the middle of a depth. It then plays the
+best move of the last completed depth. Depth 1 always finishes.
+
+## Commands during a search
+
+| Command | Effect |
+| --- | --- |
+| `stop` | Stops the search. The engine sends one `bestmove`. |
+| `isready`, `uci` | The engine replies at once, and the search continues. |
+| `position`, `setoption`, `ucinewgame`, `go`, `quit` | The command waits for the search to finish. If the search has no limit, the command stops it. |
+
+The end of the input has the same effect as `quit`.
+
+## Search output
+
+The engine sends one `info` line after each depth. It contains these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `depth` | The completed depth. |
+| `seldepth` | The deepest ply that the main thread has reached. |
+| `score` | Centipawns (`cp`) or moves to mate (`mate`), for the side to move. |
+| `nodes` | Positions searched by all threads. |
+| `nps` | Nodes per second. |
+| `tthit` | Percentage of hash table lookups that found the position. |
+| `cut` | Percentage of nodes that ended early because a move reached the upper score bound (beta). |
+| `tbhits` | Positions found in the Syzygy tables. The field is absent if there are none. |
+| `pv` | The best line of moves. |
+
+The last line is `bestmove` and the move. If the side to move has no legal move,
+the line is `bestmove 0000`.

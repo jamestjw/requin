@@ -27,7 +27,7 @@ pub struct Entry {
     pub eval: Option<i32>,
 }
 
-// Zero means empty, because every stored entry has a bound.
+// Zero marks an empty slot, because the bound of a stored entry is never zero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Word(u64);
 
@@ -81,8 +81,8 @@ impl Word {
     }
 }
 
-// Threads share slots without a lock. The first field is the key XOR the word, so
-// a reader that sees halves of two writes finds a key that does not match.
+// Threads share the slots without a lock. `check` is the key XOR `word`. If a reader
+// gets the two fields from different writes, the key does not match.
 #[derive(Default)]
 struct Slot {
     check: AtomicU64,
@@ -124,8 +124,8 @@ impl TranspositionTable {
         let count = megabytes * 1024 * 1024 / size_of::<Cluster>();
         assert!(count > 0);
         let layout = Layout::array::<Cluster>(count).ok()?;
-        // SAFETY: the layout is not empty, zeroed atomics are valid clusters, and the
-        // box frees the memory with the same layout.
+        // SAFETY: the layout is not empty, a zeroed `Cluster` is valid, and the box frees
+        // the memory with the same layout.
         let clusters = unsafe {
             let memory = alloc_zeroed(layout).cast::<Cluster>();
             if memory.is_null() {
@@ -159,7 +159,7 @@ impl TranspositionTable {
         #[cfg(target_arch = "x86_64")]
         {
             use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            // SAFETY: a prefetch has no effect on memory, and SSE is always present.
+            // SAFETY: a prefetch does not change memory, and every x86-64 CPU has SSE.
             unsafe { _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(self.cluster(key)).cast()) }
         }
         #[cfg(not(target_arch = "x86_64"))]

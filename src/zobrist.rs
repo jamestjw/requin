@@ -7,8 +7,9 @@ pub struct Keys {
     pub castling: [u64; 16],
 }
 
-// The state of OCaml's generator after `Random.init 42`. OxRequin draws its keys
-// from it, so both engines fill the transposition table the same way.
+// This is the state of OCaml's `Random` generator after `Random.init 42`. OxRequin
+// draws its keys from the same state. Equal keys make both engines use the same
+// slots of the transposition table.
 struct Generator {
     increment: u64,
     linear: u64,

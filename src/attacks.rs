@@ -342,7 +342,7 @@ pub fn line(a: Square, b: Square) -> Bitboard {
     LINES[a.index()][b.index()]
 }
 
-// Excludes `from` and includes `to`, even when no line joins them.
+// The result excludes `from` and includes `to`, even when no line joins the squares.
 pub fn between(from: Square, to: Square) -> Bitboard {
     BETWEEN[from.index()][to.index()]
 }

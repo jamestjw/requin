@@ -224,7 +224,7 @@ pub enum MoveKind {
     Castling,
 }
 
-// Castling is stored as the king capturing its own rook.
+// A castling move is stored as the king capturing its own rook.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Move(u16);
 

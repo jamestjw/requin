@@ -5,7 +5,7 @@ use crate::bitboard::Bitboard;
 use crate::position::Position;
 use crate::types::{Move, MoveKind, PieceType, Square};
 
-// A FEN with many promoted queens can have more than 256 moves.
+// A position from a FEN with many queens can have more than 256 legal moves.
 pub const MAX_MOVES: usize = 320;
 
 pub type MoveList = ArrayVec<Move, MAX_MOVES>;
@@ -19,7 +19,7 @@ const OFFICERS: [PieceType; 4] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Wanted {
-    // Includes queen promotions that capture nothing.
+    // Also includes queen promotions that are not captures.
     Captures,
     Quiets,
     DirectChecks,
@@ -152,8 +152,8 @@ impl Generator<'_, '_> {
         self.add_pawn_moves(pawns.capture_right(us) & enemies, right_source);
         self.add_pawn_moves(pawns.capture_left(us) & enemies, left_source);
         if let Some(ep_square) = pos.ep_square() {
-            // If the double push discovered the check, capturing the pawn does not
-            // block it. The line then crosses the square that the pawn came from.
+            // An en passant capture cannot stop a check that the double push discovered.
+            // The line of that check crosses the square that the pawn came from.
             let discovered_check =
                 self.wanted == Wanted::Evasions && self.target.contains(ep_square.behind(!us));
             if !discovered_check {

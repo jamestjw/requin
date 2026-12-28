@@ -13,9 +13,9 @@ const CENTIPAWN_SCALE: i32 = 200;
 const MAX_ACCUMULATOR_SCALE: i32 = 8192;
 const LANE: usize = 32;
 
-// Rows are sorted by kind, then colour, then square, so Black sees a feature with its
-// colour and rank bits flipped. All rows past the inputs are zero, which makes room
-// for a missing piece that both sides can look up.
+// The rows are sorted by piece kind, then by colour, then by square. To get Black's
+// row for a feature, flip the colour bit and the rank bits of its index. The rows
+// after `INPUTS` are zero, so `NO_FEATURE` selects a zero row for both colours.
 const PERSPECTIVES: [u16; 2] = [0, 0b111_1000];
 const NO_FEATURE: u16 = INPUTS as u16;
 const ROWS: usize = INPUTS + 128;
@@ -133,7 +133,7 @@ impl Network {
         &self.fingerprint
     }
 
-    // Each count of pieces from 6 to 32 has its own output in a network with 27.
+    // A network with 27 outputs has one output for each piece count from 6 to 32.
     fn output(&self, pieces: usize) -> &Output {
         &self.outputs[pieces.saturating_sub(6) * self.outputs.len() / 27]
     }
@@ -185,21 +185,21 @@ mod avx2 {
 
     use super::Lane;
 
-    // A squared activation splits into ten low bits and a high part that both fit in
-    // 16 bits. No sum over 512 neurons can then overflow 32 bits.
+    // `screlu_dot` splits a squared activation into its ten low bits and its high bits.
+    // Both parts fit in 16 bits, and a sum over 512 neurons cannot overflow 32 bits.
     pub const MAX_SCALE: i16 = 1 << LOW_BITS;
     const LOW_BITS: i32 = 10;
     const HIGH_SHIFT: i32 = (16 - LOW_BITS) / 2;
 
     #[target_feature(enable = "avx2")]
     fn halves(lane: &Lane) -> [__m256i; 2] {
-        // SAFETY: a lane has the size of two vectors and any bits are valid integers.
+        // SAFETY: a `Lane` is as large as two vectors, and any bits are valid integers.
         unsafe { std::mem::transmute::<Lane, [__m256i; 2]>(*lane) }
     }
 
     #[target_feature(enable = "avx2")]
     fn total(sums: __m256i) -> i64 {
-        // SAFETY: both types are 32 bytes long and any bits are valid integers.
+        // SAFETY: both types are 32 bytes long, and any bits are valid integers.
         let sums = unsafe { std::mem::transmute::<__m256i, [i32; 8]>(sums) };
         sums.into_iter().map(i64::from).sum()
     }

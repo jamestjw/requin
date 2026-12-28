@@ -60,7 +60,7 @@ pub struct Placed {
     pub sq: Square,
 }
 
-// All pieces leave before any arrive, because a Chess960 king and rook can swap
+// Remove both pieces before you add any, because a Chess960 king and rook can swap
 // squares.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Change {
@@ -80,7 +80,7 @@ struct Visit {
 pub struct Line(Vec<Visit>);
 
 impl Line {
-    // The distance is negative if the previous visit was already a repetition.
+    // The distance is negative if the previous visit was itself a repetition.
     fn repetition(&self, key: u64, reversible_plies: u32) -> i32 {
         let current = self.0.len();
         (4..=reversible_plies as usize)
@@ -196,7 +196,7 @@ impl Position {
         mix_rule50(self.key, self.rule50)
     }
 
-    // Exact for ordinary moves only. A wrong guess costs one useless prefetch.
+    // The key is exact only for ordinary moves. A wrong key wastes one prefetch.
     pub fn key_after(&self, m: Move) -> u64 {
         let (src, dst) = (m.src(), m.dst());
         let piece = self.moved_piece(m);
@@ -269,7 +269,7 @@ impl Position {
         self.attackers(sq, occupied).overlaps(self.colour(by))
     }
 
-    // Capturing en passant takes two pawns off one rank, so it can open a line
+    // An en passant capture removes two pawns from one rank, so it can open a line
     // that neither pawn blocked alone.
     fn en_passant_exposes(&self, m: Move, king: Square, to: Colour) -> bool {
         let gone = Bitboard::of(m.src()) | Bitboard::of(m.dst().behind(self.side_to_move));
@@ -495,8 +495,8 @@ impl Position {
         self.castling_rights & !lost
     }
 
-    // `line` holds the positions that led to this one. Entries past it belong to
-    // moves that were tried earlier, and playing a move drops them.
+    // `line` holds the positions that led to this one. It can also hold later entries
+    // from a move that the search tried before. `play` drops those entries.
     pub fn play(&self, m: Move, line: &mut Line) -> Position {
         let us = self.side_to_move;
         let gives_check = self.gives_check(m);
@@ -657,8 +657,8 @@ impl Position {
         !(knights | bishops).many() || (knights.is_empty() && one_colour_complex)
     }
 
-    // One repetition inside the search is enough for a draw. Repetitions of
-    // positions from before the root need a third occurrence.
+    // A position that repeats once inside the search is a draw. A position from before
+    // the root is a draw only at its third occurrence.
     pub fn is_draw(&self, ply: usize) -> bool {
         (self.rule50 > 99 && self.checkers.is_empty())
             || (self.repetition != 0 && self.repetition < ply as i32)

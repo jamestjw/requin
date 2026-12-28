@@ -97,12 +97,17 @@ def main():
     )
     parser.add_argument("before", help="command line of the first engine")
     parser.add_argument("after", help="command line of the second engine")
-    parser.add_argument("--depth", type=int, default=12)
-    parser.add_argument("--pairs", type=int, default=5)
+    parser.add_argument("--depth", type=int, default=12, help="depth of each search")
+    parser.add_argument("--pairs", type=int, default=5, help="runs of each engine")
     parser.add_argument("--epd", help="read the positions from this file")
-    parser.add_argument("--limit", type=int, help="use only the first positions")
-    parser.add_argument("--option", action="append", default=[], help="'Hash value 64'")
-    parser.add_argument("--core", type=int, help="pin the engines to this CPU")
+    parser.add_argument("--limit", type=int, help="use only this many positions")
+    parser.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        help="set a UCI option in both engines, such as 'Hash value 64'",
+    )
+    parser.add_argument("--core", type=int, help="run the engines on this CPU thread")
     args = parser.parse_args()
 
     positions = POSITIONS

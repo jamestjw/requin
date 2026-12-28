@@ -25,7 +25,7 @@ pub struct Tablebase {
 
 impl Tablebase {
     pub fn load(path: &str) -> Tablebase {
-        // SAFETY: the table files must not change while they are mapped.
+        // SAFETY: this is sound only if no program changes the files while they are mapped.
         let mut tables = unsafe { files::Tablebase::with_mmap_filesystem() };
         let unusable_files = path
             .split(PATH_SEPARATOR)

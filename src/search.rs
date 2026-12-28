@@ -70,7 +70,7 @@ struct CheckPlies {
     evasions: i32,
 }
 
-// The first move of a node off the principal variation still gets the full window.
+// A `Full` node is off the principal variation but still gets a full window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
     Principal,
@@ -416,7 +416,7 @@ impl<'a> Worker<'a> {
             }
             _ => 1.0,
         };
-        // The next depth costs about as much as all earlier depths together.
+        // The next depth takes about as long as all earlier depths together.
         2.0 * self.search.start.elapsed().as_secs_f64() >= scale * budget.soft.as_secs_f64()
     }
 
@@ -547,7 +547,7 @@ impl<'a> Worker<'a> {
             if let Some(shared) = self.shared_counts {
                 shared.publish(&self.counts);
             }
-            // Depth one always finishes, so that an interrupted search has a move.
+            // Depth 1 always finishes, so that an interrupted search has a move.
             let is_stopped =
                 self.search.engine.cancel.load(Relaxed) || self.search.is_over_hard_limit();
             if self.iteration > 1 && is_stopped {
@@ -623,7 +623,7 @@ impl<'a> Worker<'a> {
         let entry = self.table.probe(key);
         if let Some(entry) = entry {
             self.counts.table_hits += 1;
-            // A cutoff here would hide the rest of the principal variation.
+            // At a principal node, a cutoff would hide the rest of the principal variation.
             if !is_pv
                 && entry.depth >= depth
                 && let Some(score) = cutoff_score(&entry, window, ply)
@@ -801,7 +801,7 @@ impl<'a> Worker<'a> {
     ) -> Result<i32, Stopped> {
         self.counts.quiescence_nodes += 1;
         self.tick(ply)?;
-        // Quiet evasions are searched below, so repetitions can happen here too.
+        // Quiescence also searches quiet evasions, so a position can repeat here.
         if pos.is_draw(ply) {
             return Ok(DRAW);
         }
