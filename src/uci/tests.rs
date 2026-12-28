@@ -238,6 +238,21 @@ fn any_command_that_needs_the_search_to_finish_ends_an_endless_one() {
 }
 
 #[test]
+fn a_path_can_contain_spaces() {
+    for (value, path) in [
+        ("value /my nets/a  b.nnue ", Some("/my nets/a  b.nnue")),
+        ("value <empty>", None),
+        ("value", None),
+        ("", None),
+    ] {
+        assert_eq!(
+            parse_path(&format!("setoption name EvalFile {value}")),
+            path
+        );
+    }
+}
+
+#[test]
 fn an_unusable_syzygy_path_leaves_the_search_working() {
     let mut session = Session::new();
     let replies = session.run(&[

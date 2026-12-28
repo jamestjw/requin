@@ -59,16 +59,15 @@ impl RankedMove {
 pub struct Ranked(ArrayVec<RankedMove, MAX_MOVES>);
 
 impl Ranked {
-    // If two moves have the same score, the later one comes first.
     fn fill<'a>(
         &mut self,
         moves: impl IntoIterator<Item = &'a Move>,
         score: impl Fn(Move) -> Option<i32>,
     ) {
         self.0.clear();
-        for (i, &m) in moves.into_iter().enumerate() {
+        for (tiebreak, &m) in moves.into_iter().enumerate() {
             if let Some(score) = score(m) {
-                self.0.push(RankedMove::new(m, score, i));
+                self.0.push(RankedMove::new(m, score, tiebreak));
             }
         }
         self.0.sort_unstable();
@@ -175,9 +174,9 @@ impl MovePicker {
                 });
             }
             Stage::GoodCaptures => {
-                let moves = movegen::generate(pos, Wanted::Captures);
-                // Only in this stage, OxRequin puts the earlier of two moves with equal scores first.
-                self.current.fill(moves.iter().rev(), |m| {
+                let moves = movegen::generate(pos, Wanted::CapturesAndQueening);
+                let first_generated_wins_ties = moves.iter().rev();
+                self.current.fill(first_generated_wins_ties, |m| {
                     (!is_hash(m)).then(|| capture_score(pos, m))
                 });
             }

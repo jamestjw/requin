@@ -61,7 +61,7 @@ fn middlegame() {
 #[test]
 fn a_board_full_of_queens() {
     check(
-        "QQQQQQnk/Q4Qnn/Q5QQ/Q6Q/Q6Q/Q6Q/K6Q/QQQQQQQQ w - - 0 1",
-        &[260],
+        "QQQQQQnk/Q5RP/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1",
+        &[268],
     );
 }

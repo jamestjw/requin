@@ -60,8 +60,6 @@ pub struct Placed {
     pub sq: Square,
 }
 
-// Remove both pieces before you add any, because a Chess960 king and rook can swap
-// squares.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Change {
     pub left: Placed,
@@ -70,31 +68,35 @@ pub struct Change {
     pub also_arrived: Option<Placed>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Occurrence {
+    First,
+    Second { plies_ago: u32 },
+    Third,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Visit {
     key: u64,
-    repetition: i32,
+    occurrence: Occurrence,
 }
 
 #[derive(Clone, Debug)]
 pub struct Line(Vec<Visit>);
 
 impl Line {
-    // The distance is negative if the previous visit was itself a repetition.
-    fn repetition(&self, key: u64, reversible_plies: u32) -> i32 {
+    fn occurrence(&self, key: u64, reversible_plies: u32) -> Occurrence {
         let current = self.0.len();
-        (4..=reversible_plies as usize)
+        (4..=reversible_plies)
             .step_by(2)
-            .find_map(|distance| {
-                let visit = self.0[current - distance];
-                let distance = distance as i32;
-                (visit.key == key).then_some(if visit.repetition == 0 {
-                    distance
-                } else {
-                    -distance
+            .find_map(|plies_ago| {
+                let visit = self.0[current - plies_ago as usize];
+                (visit.key == key).then_some(match visit.occurrence {
+                    Occurrence::First => Occurrence::Second { plies_ago },
+                    Occurrence::Second { .. } | Occurrence::Third => Occurrence::Third,
                 })
             })
-            .unwrap_or(0)
+            .unwrap_or(Occurrence::First)
     }
 }
 
@@ -108,7 +110,7 @@ pub struct Position {
     height: u32,
     rule50: u32,
     plies_from_null: u32,
-    repetition: i32,
+    occurrence: Occurrence,
     side_to_move: Colour,
     ep_square: Option<Square>,
     castling_rights: u8,
@@ -196,8 +198,7 @@ impl Position {
         mix_rule50(self.key, self.rule50)
     }
 
-    // The key is exact only for ordinary moves. A wrong key wastes one prefetch.
-    pub fn key_after(&self, m: Move) -> u64 {
+    pub fn approximate_key_after(&self, m: Move) -> u64 {
         let (src, dst) = (m.src(), m.dst());
         let piece = self.moved_piece(m);
         let key =
@@ -223,7 +224,7 @@ impl Position {
             pinners: Bitboard::EMPTY,
         };
         for sniper in snipers {
-            let between = attacks::between(king, sniper) & occupied;
+            let between = attacks::path(king, sniper) & occupied;
             if between.any() && !between.many() {
                 pins.blockers |= between;
                 if between.overlaps(self.colour(colour)) {
@@ -269,8 +270,6 @@ impl Position {
         self.attackers(sq, occupied).overlaps(self.colour(by))
     }
 
-    // An en passant capture removes two pawns from one rank, so it can open a line
-    // that neither pawn blocked alone.
     fn en_passant_exposes(&self, m: Move, king: Square, to: Colour) -> bool {
         let gone = Bitboard::of(m.src()) | Bitboard::of(m.dst().behind(self.side_to_move));
         let occupied = (self.occupied() ^ gone) | Bitboard::of(m.dst());
@@ -289,7 +288,7 @@ impl Position {
     fn is_castling_blocked(&self, us: Colour, kingside: bool) -> bool {
         let (king, rook) = (self.king(us), self.castling_rook(us, kingside));
         let (king_dst, rook_dst) = castled_squares(us, kingside);
-        let path = attacks::between(king, king_dst) | attacks::between(rook, rook_dst);
+        let path = attacks::path(king, king_dst) | attacks::path(rook, rook_dst);
         let movers = Bitboard::of(king) | Bitboard::of(rook);
         (path & !movers).overlaps(self.occupied())
     }
@@ -310,7 +309,7 @@ impl Position {
     fn is_castling_safe(&self, king: Square, rook: Square) -> bool {
         let us = self.side_to_move;
         let (king_dst, _) = castled_squares(us, rook > king);
-        let path = attacks::between(king, king_dst) & !Bitboard::of(king);
+        let path = attacks::path(king, king_dst) & !Bitboard::of(king);
         let rook_shields_king = self.blockers(us).contains(rook);
         !rook_shields_king
             && path
@@ -347,8 +346,7 @@ impl Position {
         if piece.kind() == PieceType::King {
             return !self.is_attacked(dst, self.occupied() ^ Bitboard::of(src), !us);
         }
-        !self.checkers.many()
-            && attacks::between(self.king(us), self.checkers.first()).contains(dst)
+        !self.checkers.many() && attacks::path(self.king(us), self.checkers.first()).contains(dst)
     }
 
     pub fn is_pseudo_legal(&self, m: Move) -> bool {
@@ -495,8 +493,6 @@ impl Position {
         self.castling_rights & !lost
     }
 
-    // `line` holds the positions that led to this one. It can also hold later entries
-    // from a move that the search tried before. `play` drops those entries.
     pub fn play(&self, m: Move, line: &mut Line) -> Position {
         let us = self.side_to_move;
         let gives_check = self.gives_check(m);
@@ -519,7 +515,7 @@ impl Position {
             height: self.height + 1,
             rule50: if is_irreversible { 0 } else { self.rule50 + 1 },
             plies_from_null: self.plies_from_null + 1,
-            repetition: 0,
+            occurrence: Occurrence::First,
             side_to_move: !us,
             ep_square: None,
             castling_rights,
@@ -553,10 +549,10 @@ impl Position {
 
     fn record(&mut self, line: &mut Line) {
         line.0.truncate(self.height as usize);
-        self.repetition = line.repetition(self.key, self.rule50.min(self.plies_from_null));
+        self.occurrence = line.occurrence(self.key, self.rule50.min(self.plies_from_null));
         line.0.push(Visit {
             key: self.key,
-            repetition: self.repetition,
+            occurrence: self.occurrence,
         });
     }
 
@@ -643,7 +639,7 @@ impl Position {
     }
 
     pub fn is_threefold(&self) -> bool {
-        self.repetition < 0
+        self.occurrence == Occurrence::Third
     }
 
     fn has_dead_material(&self) -> bool {
@@ -657,12 +653,13 @@ impl Position {
         !(knights | bishops).many() || (knights.is_empty() && one_colour_complex)
     }
 
-    // A position that repeats once inside the search is a draw. A position from before
-    // the root is a draw only at its third occurrence.
     pub fn is_draw(&self, ply: usize) -> bool {
-        (self.rule50 > 99 && self.checkers.is_empty())
-            || (self.repetition != 0 && self.repetition < ply as i32)
-            || self.has_dead_material()
+        let is_repetition = match self.occurrence {
+            Occurrence::First => false,
+            Occurrence::Second { plies_ago } => (plies_ago as usize) < ply,
+            Occurrence::Third => true,
+        };
+        (self.rule50 > 99 && self.checkers.is_empty()) || is_repetition || self.has_dead_material()
     }
 
     pub fn start() -> (Position, Line) {
@@ -691,7 +688,7 @@ impl Position {
             height: 0,
             rule50: parse_rule50(clocks)?,
             plies_from_null: 0,
-            repetition: 0,
+            occurrence: Occurrence::First,
             side_to_move,
             ep_square: None,
             castling_rights: 0,
@@ -722,7 +719,7 @@ impl Position {
         pos.checkers = pos.attackers(pos.king(us), pos.occupied()) & pos.colour(!us);
         let line = Line(vec![Visit {
             key: pos.key,
-            repetition: 0,
+            occurrence: Occurrence::First,
         }]);
         Ok((pos, line))
     }

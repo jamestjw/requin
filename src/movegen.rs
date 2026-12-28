@@ -5,7 +5,6 @@ use crate::bitboard::Bitboard;
 use crate::position::Position;
 use crate::types::{Move, MoveKind, PieceType, Square};
 
-// A position from a FEN with many queens can have more than 256 legal moves.
 pub const MAX_MOVES: usize = 320;
 
 pub type MoveList = ArrayVec<Move, MAX_MOVES>;
@@ -19,8 +18,7 @@ const OFFICERS: [PieceType; 4] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Wanted {
-    // Also includes queen promotions that are not captures.
-    Captures,
+    CapturesAndQueening,
     Quiets,
     DirectChecks,
     Evasions,
@@ -48,9 +46,9 @@ pub fn generate(pos: &Position, wanted: Wanted) -> MoveList {
     let us = pos.side_to_move();
     let king = pos.king(us);
     let target = match wanted {
-        Wanted::Evasions => attacks::between(king, pos.checkers().first()),
+        Wanted::Evasions => attacks::path(king, pos.checkers().first()),
         Wanted::All => !pos.colour(us),
-        Wanted::Captures => pos.colour(!us),
+        Wanted::CapturesAndQueening => pos.colour(!us),
         Wanted::Quiets | Wanted::DirectChecks => !pos.occupied(),
     };
     let mut moves = MoveList::new();
@@ -95,7 +93,7 @@ impl Generator<'_, '_> {
     ) {
         let (to_queen, to_others) = match self.wanted {
             Wanted::Evasions | Wanted::All => (true, true),
-            Wanted::Captures => (true, is_capture),
+            Wanted::CapturesAndQueening => (true, is_capture),
             Wanted::Quiets => (false, !is_capture),
             Wanted::DirectChecks => (false, false),
         };
@@ -134,7 +132,7 @@ impl Generator<'_, '_> {
             |dst: Square| dst.behind(us).offset(if us.index() == 0 { -1 } else { 1 });
         let left_source = |dst: Square| dst.behind(us).offset(if us.index() == 0 { 1 } else { -1 });
 
-        if self.wanted != Wanted::Captures {
+        if self.wanted != Wanted::CapturesAndQueening {
             let once = pawns.push(us) & empty;
             let twice = (once & Bitboard::rank(2, us)).push(us) & empty;
             self.add_pawn_moves(once & push_target, one_back);
@@ -152,11 +150,10 @@ impl Generator<'_, '_> {
         self.add_pawn_moves(pawns.capture_right(us) & enemies, right_source);
         self.add_pawn_moves(pawns.capture_left(us) & enemies, left_source);
         if let Some(ep_square) = pos.ep_square() {
-            // An en passant capture cannot stop a check that the double push discovered.
-            // The line of that check crosses the square that the pawn came from.
-            let discovered_check =
-                self.wanted == Wanted::Evasions && self.target.contains(ep_square.behind(!us));
-            if !discovered_check {
+            let pushed_from = ep_square.behind(!us);
+            let push_discovered_check =
+                self.wanted == Wanted::Evasions && self.target.contains(pushed_from);
+            if !push_discovered_check {
                 for src in pawns & attacks::pawn(!us, ep_square) {
                     self.moves
                         .push(Move::new(src, ep_square, MoveKind::EnPassant));

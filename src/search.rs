@@ -70,12 +70,11 @@ struct CheckPlies {
     evasions: i32,
 }
 
-// A `Full` node is off the principal variation but still gets a full window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
     Principal,
-    Full,
-    Null,
+    ParentWindow,
+    NullWindow,
 }
 
 #[derive(Clone, Copy)]
@@ -416,8 +415,8 @@ impl<'a> Worker<'a> {
             }
             _ => 1.0,
         };
-        // The next depth takes about as long as all earlier depths together.
-        2.0 * self.search.start.elapsed().as_secs_f64() >= scale * budget.soft.as_secs_f64()
+        let expected_after_next_depth = 2.0 * self.search.start.elapsed().as_secs_f64();
+        expected_after_next_depth >= scale * budget.soft.as_secs_f64()
     }
 
     fn info(&mut self, result: &RootResult) -> Info {
@@ -503,9 +502,10 @@ impl<'a> Worker<'a> {
                     let is_quiet = !root.is_capture(m) && !m.is_promotion();
                     self.late_move_reduction(root, m, is_quiet, depth, index, true)
                 };
-                let mut score = self.search_root_move(m, depth - reduction, above, Node::Null)?;
+                let mut score =
+                    self.search_root_move(m, depth - reduction, above, Node::NullWindow)?;
                 if reduction > 0 && score > best_score {
-                    score = self.search_root_move(m, depth, above, Node::Null)?;
+                    score = self.search_root_move(m, depth, above, Node::NullWindow)?;
                 }
                 if score > best_score && !window.is_null() {
                     score = self.search_root_move(m, depth, window, Node::Principal)?;
@@ -547,10 +547,10 @@ impl<'a> Worker<'a> {
             if let Some(shared) = self.shared_counts {
                 shared.publish(&self.counts);
             }
-            // Depth 1 always finishes, so that an interrupted search has a move.
             let is_stopped =
                 self.search.engine.cancel.load(Relaxed) || self.search.is_over_hard_limit();
-            if self.iteration > 1 && is_stopped {
+            let has_a_move_to_play = self.iteration > 1;
+            if has_a_move_to_play && is_stopped {
                 return Err(Stopped);
             }
         }
@@ -583,7 +583,7 @@ impl<'a> Worker<'a> {
         ply: usize,
         node: Node,
     ) -> Result<i32, Stopped> {
-        self.table.prefetch(pos.key_after(m));
+        self.table.prefetch(pos.approximate_key_after(m));
         let child = pos.play(m, &mut self.line);
         self.accumulators.enter(ply + 1, child.change());
         Ok(-self.search(&child, depth - 1, window.for_opponent(), ply + 1, node)?)
@@ -623,7 +623,6 @@ impl<'a> Worker<'a> {
         let entry = self.table.probe(key);
         if let Some(entry) = entry {
             self.counts.table_hits += 1;
-            // At a principal node, a cutoff would hide the rest of the principal variation.
             if !is_pv
                 && entry.depth >= depth
                 && let Some(score) = cutoff_score(&entry, window, ply)
@@ -658,7 +657,7 @@ impl<'a> Worker<'a> {
                 self.accumulators.enter(ply + 1, child.change());
                 let depth = depth - 1 - NULL_MOVE_REDUCTION;
                 let above = Window::above(-window.beta);
-                let score = -self.search(&child, depth, above, ply + 1, Node::Null)?;
+                let score = -self.search(&child, depth, above, ply + 1, Node::NullWindow)?;
                 if score >= window.beta {
                     return Ok(score);
                 }
@@ -666,7 +665,7 @@ impl<'a> Worker<'a> {
         }
 
         let may_skip_late_quiets =
-            node == Node::Null && !in_check && depth == LATE_QUIET_PRUNING_DEPTH;
+            node == Node::NullWindow && !in_check && depth == LATE_QUIET_PRUNING_DEPTH;
         let may_skip_losing_moves =
             !in_check && depth <= LOSING_MOVE_MAX_DEPTH && has_non_pawn_material;
         let futility_eval = eval.filter(|_| !is_pv && depth <= FUTILITY_MAX_DEPTH);
@@ -708,7 +707,11 @@ impl<'a> Worker<'a> {
             }
 
             let score = if index == 0 {
-                let node = if is_pv { Node::Principal } else { Node::Full };
+                let node = if is_pv {
+                    Node::Principal
+                } else {
+                    Node::ParentWindow
+                };
                 self.search_move(pos, m, depth, window, ply, node)?
             } else {
                 let reduction = self.late_move_reduction(pos, m, is_quiet, depth, index, is_pv);
@@ -738,7 +741,7 @@ impl<'a> Worker<'a> {
         }
         if best_move.is_none() {
             store(self.table, None, window.alpha, Bound::Upper);
-        } else if node != Node::Null {
+        } else if node != Node::NullWindow {
             store(self.table, best_move, window.alpha, Bound::Exact);
         }
         Ok(window.alpha)
@@ -754,7 +757,14 @@ impl<'a> Worker<'a> {
         ply: usize,
     ) -> Result<i32, Stopped> {
         let null = |worker: &mut Self, depth| {
-            worker.search_move(pos, m, depth, Window::above(window.alpha), ply, Node::Null)
+            worker.search_move(
+                pos,
+                m,
+                depth,
+                Window::above(window.alpha),
+                ply,
+                Node::NullWindow,
+            )
         };
         let mut score = null(self, depth - reduction)?;
         if reduction > 0 {
@@ -765,7 +775,7 @@ impl<'a> Worker<'a> {
             }
         }
         if score > window.alpha && !window.is_null() {
-            score = self.search_move(pos, m, depth, window, ply, Node::Full)?;
+            score = self.search_move(pos, m, depth, window, ply, Node::ParentWindow)?;
         }
         Ok(score)
     }
@@ -801,7 +811,6 @@ impl<'a> Worker<'a> {
     ) -> Result<i32, Stopped> {
         self.counts.quiescence_nodes += 1;
         self.tick(ply)?;
-        // Quiescence also searches quiet evasions, so a position can repeat here.
         if pos.is_draw(ply) {
             return Ok(DRAW);
         }
@@ -839,7 +848,7 @@ impl<'a> Worker<'a> {
             ..QUIESCENCE_CHECKS
         };
         let wins_a_pawn = |m| movepick::wins_a_pawn(pos, m);
-        moves.fill_by_capture(pos, Wanted::Captures);
+        moves.fill_by_capture(pos, Wanted::CapturesAndQueening);
         window.alpha =
             self.search_captures(pos, &mut moves, wins_a_pawn, window, ply, next_plies)?;
         if window.alpha >= window.beta || plies.quiet_checks <= 0 {

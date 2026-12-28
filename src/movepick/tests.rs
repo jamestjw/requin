@@ -66,7 +66,7 @@ fn captures_are_tried_by_victim_then_attacker() {
     let winning = |fen| {
         let pos = load(fen).0;
         let mut captures = Ranked::default();
-        captures.fill_by_capture(&pos, Wanted::Captures);
+        captures.fill_by_capture(&pos, Wanted::CapturesAndQueening);
         names(captures.filter(|&m| wins_a_pawn(&pos, m)))
     };
     assert_eq!(

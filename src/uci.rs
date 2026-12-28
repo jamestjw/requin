@@ -183,13 +183,11 @@ impl Uci {
         let (name, value) = args.split_at(split.unwrap_or(args.len()));
         let name = name[1.min(name.len())..].join(" ").to_ascii_lowercase();
         let number = value.get(1).and_then(|n| n.parse::<i64>().ok());
-        // A path can contain spaces, so read it from `line` instead of `args`.
-        let path = line.split_once("value").map_or("", |(_, path)| path.trim());
-        let path = Some(path).filter(|path| !path.is_empty() && *path != NO_PATH);
         match (name.as_str(), number) {
-            ("evalfile", _) => self.set_network(path),
+            ("evalfile", _) => self.set_network(parse_path(line)),
             ("syzygypath", _) => {
-                self.tablebase = Arc::new(path.map_or_else(Tablebase::default, Tablebase::load));
+                self.tablebase =
+                    Arc::new(parse_path(line).map_or_else(Tablebase::default, Tablebase::load));
                 self.send(format!("info string {}", self.tablebase.status()));
             }
             ("move overhead", Some(n)) => self.overhead = n.clamp(0, MAX_OVERHEAD),
@@ -251,10 +249,11 @@ impl Uci {
             };
             let best = engine.best_move(&game, limits, &mut |info| send(format_info(info)));
             let best = best.map_or("0000".to_string(), |m| m.to_string());
-            // UCI forbids `bestmove` from an endless search before `stop`, even after the
-            // last depth. For any other search, `recv` returns at once because `go` has
-            // already dropped the sender.
-            let _ = gate_opened.recv();
+            if is_endless {
+                // UCI forbids `bestmove` from an endless search before `stop`, even after the
+                // last depth.
+                let _ = gate_opened.recv();
+            }
             send(format!("bestmove {best}"));
         });
         self.running = Some(Running {
@@ -285,6 +284,11 @@ pub fn find_move(pos: &Position, name: &str) -> Option<Move> {
         .into_iter()
         .rev()
         .find(|m| m.to_string() == name)
+}
+
+fn parse_path(line: &str) -> Option<&str> {
+    let (_, path) = line.split_once("value")?;
+    Some(path.trim()).filter(|path| !path.is_empty() && *path != NO_PATH)
 }
 
 fn parse_go(args: &[&str]) -> (Clock, Option<i32>) {

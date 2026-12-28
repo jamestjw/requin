@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Reads the tags of the repository from standard input.
 set -euo pipefail
 
 tag=$1

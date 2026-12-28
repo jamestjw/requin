@@ -296,9 +296,8 @@ static PAWN_ATTACKS: [[Bitboard; 64]; 2] = [
     leaper_table(&[(1, -1), (-1, -1)]),
 ];
 static LINES: [[Bitboard; 64]; 64] = line_tables().0;
-static BETWEEN: [[Bitboard; 64]; 64] = line_tables().1;
+static PATHS: [[Bitboard; 64]; 64] = line_tables().1;
 
-#[allow(long_running_const_eval)]
 static BISHOP_ATTACKS: [Bitboard; BISHOP_TABLE_SIZE] = slider_table(&BISHOPS, &BISHOP_STEPS);
 #[allow(long_running_const_eval)]
 static ROOK_ATTACKS: [Bitboard; ROOK_TABLE_SIZE] = slider_table(&ROOKS, &ROOK_STEPS);
@@ -342,9 +341,8 @@ pub fn line(a: Square, b: Square) -> Bitboard {
     LINES[a.index()][b.index()]
 }
 
-// The result excludes `from` and includes `to`, even when no line joins the squares.
-pub fn between(from: Square, to: Square) -> Bitboard {
-    BETWEEN[from.index()][to.index()]
+pub fn path(from: Square, to: Square) -> Bitboard {
+    PATHS[from.index()][to.index()]
 }
 
 #[cfg(test)]
@@ -397,7 +395,7 @@ mod tests {
     fn lines_cross_the_board_and_segments_include_the_target() {
         assert_eq!(line(sq("c4"), sq("f7")), squares("a2 b3 c4 d5 e6 f7 g8"));
         assert_eq!(line(sq("e4"), sq("f6")), Bitboard::EMPTY);
-        assert_eq!(between(sq("c4"), sq("f7")), squares("d5 e6 f7"));
-        assert_eq!(between(sq("e6"), sq("f8")), squares("f8"));
+        assert_eq!(path(sq("c4"), sq("f7")), squares("d5 e6 f7"));
+        assert_eq!(path(sq("e6"), sq("f8")), squares("f8"));
     }
 }

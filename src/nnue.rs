@@ -13,12 +13,14 @@ const CENTIPAWN_SCALE: i32 = 200;
 const MAX_ACCUMULATOR_SCALE: i32 = 8192;
 const LANE: usize = 32;
 
-// The rows are sorted by piece kind, then by colour, then by square. To get Black's
-// row for a feature, flip the colour bit and the rank bits of its index. The rows
-// after `INPUTS` are zero, so `NO_FEATURE` selects a zero row for both colours.
-const PERSPECTIVES: [u16; 2] = [0, 0b111_1000];
+const FEWEST_PIECES: usize = 6;
+const PIECE_COUNTS: usize = MAX_PIECES - FEWEST_PIECES + 1;
+
+const FLIP_COLOUR: u16 = 64;
+const FLIP_RANK: u16 = 0b111_000;
+const PERSPECTIVES: [u16; 2] = [0, FLIP_COLOUR | FLIP_RANK];
 const NO_FEATURE: u16 = INPUTS as u16;
-const ROWS: usize = INPUTS + 128;
+const ROWS: usize = (NO_FEATURE ^ PERSPECTIVES[1]) as usize + 1;
 
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
@@ -78,7 +80,7 @@ impl Network {
         let buckets = match &header[..8] {
             b"OXNNUE02" => 1,
             b"OXNNUE03" => 8,
-            b"OXNNUE04" => 27,
+            b"OXNNUE04" => PIECE_COUNTS,
             _ => return Err("unsupported NNUE version"),
         };
         let field = |i: usize| i32::from_le_bytes(header[i..i + 4].try_into().unwrap());
@@ -133,9 +135,9 @@ impl Network {
         &self.fingerprint
     }
 
-    // A network with 27 outputs has one output for each piece count from 6 to 32.
     fn output(&self, pieces: usize) -> &Output {
-        &self.outputs[pieces.saturating_sub(6) * self.outputs.len() / 27]
+        let piece_count = pieces.saturating_sub(FEWEST_PIECES);
+        &self.outputs[piece_count * self.outputs.len() / PIECE_COUNTS]
     }
 
     fn centipawns(&self, us: &[Lane], them: &[Lane], pieces: usize) -> i64 {
@@ -162,7 +164,6 @@ fn fits_accumulator(weights: &[i16], width: usize) -> bool {
 fn screlu_dot(sums: &[Lane], weights: &[Lane], scale: i16) -> i64 {
     #[cfg(target_arch = "x86_64")]
     if scale <= avx2::MAX_SCALE && is_x86_feature_detected!("avx2") {
-        // SAFETY: the CPU supports AVX2.
         return unsafe { avx2::screlu_dot(sums, weights, scale) };
     }
     portable_screlu_dot(sums, weights, scale)
@@ -193,13 +194,11 @@ mod avx2 {
 
     #[target_feature(enable = "avx2")]
     fn halves(lane: &Lane) -> [__m256i; 2] {
-        // SAFETY: a `Lane` is as large as two vectors, and any bits are valid integers.
         unsafe { std::mem::transmute::<Lane, [__m256i; 2]>(*lane) }
     }
 
     #[target_feature(enable = "avx2")]
     fn total(sums: __m256i) -> i64 {
-        // SAFETY: both types are 32 bytes long, and any bits are valid integers.
         let sums = unsafe { std::mem::transmute::<__m256i, [i32; 8]>(sums) };
         sums.into_iter().map(i64::from).sum()
     }

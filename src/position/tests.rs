@@ -194,7 +194,11 @@ fn the_prefetched_key_is_the_key_after_an_ordinary_move() {
         ));
         for m in movegen::legal(&pos) {
             if pos.is_capture(m) || pos.moved_piece(m).kind() != PieceType::Pawn {
-                assert_eq!(pos.key_after(m), pos.play(m, &mut line).key(), "{m}");
+                assert_eq!(
+                    pos.approximate_key_after(m),
+                    pos.play(m, &mut line).key(),
+                    "{m}"
+                );
             }
         }
     }

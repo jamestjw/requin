@@ -27,11 +27,12 @@ pub struct Entry {
     pub eval: Option<i32>,
 }
 
-// Zero marks an empty slot, because the bound of a stored entry is never zero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Word(u64);
 
 impl Word {
+    const EMPTY: Word = Word(0);
+
     fn new(entry: Entry, generation: u32) -> Word {
         let score = (entry.score + SCORE_OFFSET) as u16;
         let eval = (entry.eval.unwrap_or(NO_EVAL) + SCORE_OFFSET) as u16;
@@ -46,7 +47,7 @@ impl Word {
     }
 
     fn is_empty(self) -> bool {
-        self.0 == 0
+        self == Word::EMPTY
     }
 
     fn best_move(self) -> Option<Move> {
@@ -81,11 +82,9 @@ impl Word {
     }
 }
 
-// Threads share the slots without a lock. `check` is the key XOR `word`. If a reader
-// gets the two fields from different writes, the key does not match.
 #[derive(Default)]
 struct Slot {
-    check: AtomicU64,
+    key_xor_word: AtomicU64,
     word: AtomicU64,
 }
 
@@ -95,11 +94,11 @@ impl Slot {
     }
 
     fn matches(&self, key: u64, word: Word) -> bool {
-        self.check.load(Relaxed) == key ^ word.0
+        self.key_xor_word.load(Relaxed) == key ^ word.0
     }
 
     fn set(&self, key: u64, word: Word) {
-        self.check.store(key ^ word.0, Relaxed);
+        self.key_xor_word.store(key ^ word.0, Relaxed);
         self.word.store(word.0, Relaxed);
     }
 }
@@ -141,8 +140,7 @@ impl TranspositionTable {
 
     pub fn clear(&self) {
         for slot in self.clusters.iter().flat_map(|cluster| &cluster.0) {
-            slot.check.store(0, Relaxed);
-            slot.word.store(0, Relaxed);
+            slot.set(0, Word::EMPTY);
         }
     }
 
@@ -264,7 +262,7 @@ mod tests {
         let (a, b) = (0, 1 << 63);
         let slot = &table.clusters[0].0[0];
         let word = |score| Word::new(entry(score), 0).0;
-        slot.check.store(a ^ word(17), Relaxed);
+        slot.key_xor_word.store(a ^ word(17), Relaxed);
         slot.word.store(word(42), Relaxed);
         assert_eq!((table.probe(a), table.probe(b)), (None, None));
         slot.word.store(word(17), Relaxed);
