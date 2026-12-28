@@ -23,6 +23,24 @@ BMI2. To build for older CPUs, run
 AVX2 for the network when the CPU has it, and it was about 5% slower on a Ryzen
 7 7800X3D.
 
+## Docker
+
+GitHub Actions publishes `ghcr.io/jamestjw/requin` for amd64 and arm64.
+
+| Git push | Image tags |
+| --- | --- |
+| `main` | `dev` and `dev-<commit>` |
+| a `vX.Y.Z` tag | `X.Y.Z` and `latest` |
+
+A release tag must be greater than every earlier one, and a published version is
+never overwritten. The image holds the engine at `/app/engines/requin` and the
+3 to 5 piece Syzygy WDL tables at `/app/syzygy`, which the engine uses by
+default. It has no opening book.
+
+```sh
+docker run --rm -i ghcr.io/jamestjw/requin:dev
+```
+
 ## Options
 
 | UCI option | Default | Meaning |
