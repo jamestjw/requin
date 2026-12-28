@@ -1,3 +1,4 @@
+use std::env::VarError;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -11,8 +12,12 @@ const USAGE: &str = "Usage:
   requin [--eval-file FILE] bench [rule50]  search the benchmark positions
   requin perft DEPTH [FEN]                  count the positions at a depth";
 
-fn env_path(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|path| !path.is_empty())
+fn env_path(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(path) => Ok(Some(path).filter(|path| !path.is_empty())),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(error) => Err(format!("{name}: {error}")),
+    }
 }
 
 fn run_perft(depth: &str, fen: &str) -> Result<(), String> {
@@ -32,11 +37,15 @@ fn run_perft(depth: &str, fen: &str) -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<_, _>>()
+        .map_err(|arg| format!("The argument {arg:?} is not valid UTF-8"))?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (network_path, args) = match args.as_slice() {
         ["--eval-file", path, rest @ ..] => (Some(path.to_string()), rest),
-        args => (env_path("REQUIN_EVAL_FILE"), args),
+        args => (env_path("REQUIN_EVAL_FILE")?, args),
     };
     let network = || match &network_path {
         Some(path) => Network::load(path).map_err(|error| format!("EvalFile error: {error}")),
@@ -46,7 +55,7 @@ fn run() -> Result<(), String> {
         [] => uci::run(Startup {
             network: network()?,
             network_path,
-            tablebase_path: env_path("REQUIN_SYZYGY_PATH"),
+            tablebase_path: env_path("REQUIN_SYZYGY_PATH")?,
         }),
         ["bench"] => bench::run(&network()?, false),
         ["bench", "rule50"] => bench::run(&network()?, true),

@@ -28,3 +28,26 @@ fn missing_tables_are_reported() {
     let pos = load("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1").0;
     assert_eq!(empty.probe(&pos), None);
 }
+
+#[test]
+fn unusable_files_do_not_hide_the_good_tables() {
+    let directory = std::env::temp_dir().join(format!("requin-syzygy-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.to_str().unwrap();
+    for name in ["KQvK.rtbz", "KRvK.rtbz"] {
+        std::fs::write(directory.join(name), [0; 80]).unwrap();
+    }
+    let without_wdl = Tablebase::load(path).status();
+    for name in ["KBvK.rtbw", "KNvK.rtbw", "KQvK.rtbw", "KRvK.rtbw"] {
+        std::fs::write(directory.join(name), []).unwrap();
+    }
+    std::fs::copy(format!("{TABLES}/KPvK.rtbw"), directory.join("KPvK.rtbw")).unwrap();
+    let tablebase = Tablebase::load(path);
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(without_wdl, "No Syzygy tables found");
+    assert_eq!(
+        tablebase.status(),
+        "Syzygy loaded (up to 3 pieces), unusable files: 4"
+    );
+}

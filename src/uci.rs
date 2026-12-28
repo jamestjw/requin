@@ -1,4 +1,4 @@
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -50,9 +50,13 @@ fn max_threads() -> usize {
 }
 
 pub fn run(startup: Startup) {
-    let mut uci = Uci::new(startup, |line| println!("{line}"));
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-        if !uci.handle(&line) {
+    let mut uci = Uci::new(startup, |line| {
+        if writeln!(std::io::stdout(), "{line}").is_err() {
+            std::process::exit(1);
+        }
+    });
+    for line in std::io::stdin().lock().split(b'\n').map_while(Result::ok) {
+        if !uci.handle(&String::from_utf8_lossy(&line)) {
             return;
         }
     }

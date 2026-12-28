@@ -247,6 +247,7 @@ fn malformed_fens_are_rejected() {
         "4k3/8/8/8/8/8/8/4K3 w - e4 0 1",
         "4k3/8/8/8/8/8/8/4K3 w - - x 1",
         "4k3/8/8/8/8/8/8/4K3 w - - 0 1 2",
+        &format!("n7{}q7/8/7k/8/8/8/8/R3K3 w - - 0 1", "8".repeat(31)),
     ] {
         assert!(Position::from_fen(fen).is_err(), "{fen}");
     }

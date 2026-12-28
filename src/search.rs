@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::thread::Builder;
 use std::time::{Duration, Instant};
 
 use arrayvec::ArrayVec;
@@ -276,7 +277,13 @@ impl Engine<'_> {
         std::thread::scope(|scope| {
             for counts in &search.helpers {
                 let (search, moves, root) = (&search, &moves, root.clone());
-                scope.spawn(move || Worker::new(search, root, Some(counts)).deepen(moves, None));
+                let help = move || {
+                    Worker::new(search, root, Some(counts)).deepen(moves, None);
+                };
+                if let Err(error) = Builder::new().spawn_scoped(scope, help) {
+                    eprintln!("Cannot start all search threads: {error}");
+                    break;
+                }
             }
             let mut main = Worker::new(&search, root.clone(), None);
             let best = main.deepen(&moves, Some(on_info));

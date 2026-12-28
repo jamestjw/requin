@@ -735,14 +735,14 @@ impl Position {
         for (rank, pieces) in (0..8).rev().zip(ranks) {
             let mut file = 0;
             for letter in pieces.bytes() {
+                if file >= 8 {
+                    return Err("Invalid FEN board");
+                }
                 if let b'1'..=b'8' = letter {
                     file += letter - b'0';
                     continue;
                 }
                 let piece = Piece::from_letter(letter).ok_or("Invalid FEN placement")?;
-                if file >= 8 {
-                    return Err("Invalid FEN board");
-                }
                 self.put(Placed {
                     piece,
                     sq: Square::new(file, rank),

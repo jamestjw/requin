@@ -1,3 +1,6 @@
+use std::io::ErrorKind;
+use std::path::Path;
+
 use shakmaty::{Board, ByColor, ByRole, CastlingMode, Chess, Color, PositionError, Setup};
 use shakmaty_syzygy as files;
 
@@ -17,26 +20,42 @@ pub enum Wdl {
 pub struct Tablebase {
     tables: Option<files::Tablebase<Chess>>,
     max_pieces: usize,
+    unusable_files: usize,
 }
 
 impl Tablebase {
     pub fn load(path: &str) -> Tablebase {
         // SAFETY: the table files must not change while they are mapped.
         let mut tables = unsafe { files::Tablebase::with_mmap_filesystem() };
-        for directory in path.split(PATH_SEPARATOR).filter(|d| !d.is_empty()) {
-            let _ = tables.add_directory(directory);
-        }
+        let unusable_files = path
+            .split(PATH_SEPARATOR)
+            .filter(|directory| !directory.is_empty())
+            .filter_map(|directory| Path::new(directory).read_dir().ok())
+            .flat_map(|entries| entries.flatten())
+            .map(|entry| entry.path())
+            .filter(|file| {
+                file.extension()
+                    .is_some_and(|extension| extension == "rtbw")
+            })
+            .filter_map(|file| tables.add_file(file).err())
+            .filter(|error| error.kind() != ErrorKind::InvalidInput)
+            .count();
         Tablebase {
             max_pieces: tables.max_pieces(),
             tables: Some(tables),
+            unusable_files,
         }
     }
 
     pub fn status(&self) -> String {
-        match (&self.tables, self.max_pieces) {
+        let status = match (&self.tables, self.max_pieces) {
             (None, _) => "Syzygy disabled".to_string(),
             (Some(_), 0) => "No Syzygy tables found".to_string(),
             (Some(_), n) => format!("Syzygy loaded (up to {n} pieces)"),
+        };
+        match self.unusable_files {
+            0 => status,
+            n => format!("{status}, unusable files: {n}"),
         }
     }
 

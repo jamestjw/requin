@@ -138,7 +138,7 @@ impl Network {
         &self.outputs[pieces.saturating_sub(6) * self.outputs.len() / 27]
     }
 
-    fn centipawns(&self, us: &[Lane], them: &[Lane], pieces: usize) -> i32 {
+    fn centipawns(&self, us: &[Lane], them: &[Lane], pieces: usize) -> i64 {
         let output = self.output(pieces);
         let scale = i64::from(self.scale);
         let total = output.bias * scale
@@ -146,7 +146,7 @@ impl Network {
             + screlu_dot(them, &output.them, self.scale);
         let divisor = scale * scale * i64::from(OUTPUT_SCALE);
         let magnitude = (total.abs() * i64::from(CENTIPAWN_SCALE) + divisor / 2) / divisor;
-        (magnitude * total.signum()) as i32
+        magnitude * total.signum()
     }
 }
 
@@ -223,9 +223,10 @@ mod avx2 {
     }
 }
 
-fn to_internal(centipawns: i32) -> i32 {
-    let magnitude = (centipawns.abs() * PieceType::Pawn.value() + 50) / 100;
-    magnitude.min(TB_WIN_IN_MAX_PLY - 1) * centipawns.signum()
+fn to_internal(centipawns: i64) -> i32 {
+    let limit = i64::from(TB_WIN_IN_MAX_PLY - 1);
+    let score = (centipawns.abs() * i64::from(PieceType::Pawn.value()) + 50) / 100;
+    (score.min(limit) * centipawns.signum()) as i32
 }
 
 fn feature(Placed { piece, sq }: Placed) -> u16 {
@@ -323,7 +324,7 @@ impl<'a> Accumulators<'a> {
         to_internal(self.centipawns(ply, pos))
     }
 
-    fn centipawns(&self, ply: usize, pos: &Position) -> i32 {
+    fn centipawns(&self, ply: usize, pos: &Position) -> i64 {
         let lanes = self.network.lanes;
         let (white, black) = self.sums[ply * 2 * lanes..][..2 * lanes].split_at(lanes);
         let (us, them) = match pos.side_to_move() {

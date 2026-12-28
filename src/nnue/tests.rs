@@ -70,7 +70,7 @@ fn sample(width: usize) -> Network {
     Network::decode(&bytes).unwrap()
 }
 
-fn root_centipawns(network: &Network, fen: &str) -> i32 {
+fn root_centipawns(network: &Network, fen: &str) -> i64 {
     let pos = load(fen).0;
     Accumulators::new(network, &pos).centipawns(0, &pos)
 }
@@ -249,5 +249,24 @@ fn lazy_sums_match_a_fresh_start_across_skipped_plies_and_siblings() {
             accumulators.enter(ply, child.change());
             pos = child;
         }
+    }
+}
+
+#[test]
+fn an_extreme_network_does_not_claim_a_mate() {
+    let pos = load("4k3/8/8/8/8/8/8/4K3 w - - 0 1").0;
+    for (output_bias, sign) in [
+        ((|_| i32::MAX) as fn(i32) -> i32, 1),
+        (|_| i32::MIN, -1),
+        (|_| 307_200_000, 1),
+    ] {
+        let network = Fixture {
+            scale: 1,
+            output_bias,
+            ..BLANK
+        }
+        .network();
+        let score = Accumulators::new(&network, &pos).evaluate(0, &pos);
+        assert_eq!(score, sign * (TB_WIN_IN_MAX_PLY - 1));
     }
 }
