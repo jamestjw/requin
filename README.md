@@ -3,7 +3,7 @@
 Requin is a UCI chess engine written in Rust. It is a port of
 [OxRequin](https://github.com/jamestjw/oxrequin) commit `727bc5d`, and it keeps
 only the NNUE evaluation. It searches the same tree as OxRequin, node for node,
-about twice as fast as OxRequin with a tuned garbage collector.
+at about twice the speed.
 
 ## Build and run
 
@@ -62,22 +62,23 @@ instructions and cycles per node from `perf`.
 ## Speed against OxRequin
 
 Both engines search the same tree, so nodes per second compare directly. These
-are medians of five alternating runs with one thread, to depth 12 on the ten
+are medians of alternating runs with one thread, to depth 12 on the ten
 positions in `tools/compare.py`. Each run is 6.17 million nodes. The machine was
-a Ryzen 7 7800X3D that was busy with other work, so compare the ratios and not
-the absolute speeds.
+a Ryzen 7 7800X3D with about half of its threads busy with other work, so
+compare the ratios and not the absolute speeds.
 
 | Engine | Nodes per second | Instructions per node | Cycles per node |
 | --- | --- | --- | --- |
-| OxRequin, `OCAMLRUNPARAM=s=256k` | 2.25 million | 2990 | 1951 |
-| Requin, first port with the same algorithms | 3.63 million | 1707 | 1206 |
-| Requin | 4.54 million | 1300 | 953 |
+| OxRequin | 2.9 million | 2955 | 1540 |
+| Requin, first port with the same algorithms | 5.0 million | 1707 | 880 |
+| Requin | 6.4 million | 1303 | 680 |
 
 OxRequin allocates memory at every node, and Requin keeps its nodes on the
-stack. The default minor heap of OxRequin's compiler is 8 MB for each thread.
-That heap competes with other programs for the shared cache. On this machine,
-OxRequin's default speed varied between 1.4 and 2.4 million nodes per second.
-The 2 MB heap in the table kept it at 2.2 to 2.3 million.
+stack. The default minor heap of OxRequin's compiler is 8 MB for each thread,
+which competes with other programs for the shared cache. When the machine was
+fully loaded, OxRequin fell to 1.5 million nodes per second and Requin to 4.5
+million. With a 2 MB heap (`OCAMLRUNPARAM=s=256k`), OxRequin kept 2.25 million
+under the same load. The heap size made no difference to the table above.
 
 ## License
 
