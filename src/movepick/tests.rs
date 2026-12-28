@@ -78,6 +78,14 @@ fn captures_are_tried_by_victim_then_attacker() {
 }
 
 #[test]
+fn equal_captures_come_before_killers_and_quiet_moves() {
+    let (pos, _) = load("3rk3/8/8/8/8/8/8/3R2K1 w - - 0 1");
+    let killers = find_move(&pos, "d1e1").into_iter().collect();
+    let picked = names(pick_all(&pos, None, killers));
+    assert_eq!(picked[..2], ["d1d8", "d1e1"]);
+}
+
+#[test]
 fn losing_captures_wait_until_after_the_quiet_moves() {
     let (pos, _) = load("3r2k1/8/8/3p4/8/8/8/3Q2K1 w - - 0 1");
     let picked = names(pick_all(&pos, None, Killers::default()));

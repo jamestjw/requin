@@ -102,7 +102,7 @@ fn capture_score(pos: &Position, m: Move) -> i32 {
 }
 
 fn is_good_capture(pos: &Position, m: Move) -> bool {
-    m.is_promotion() || pos.see_at_least(m, 1)
+    m.is_promotion() || pos.see_at_least(m, 0)
 }
 
 pub fn wins_a_pawn(pos: &Position, capture: Move) -> bool {

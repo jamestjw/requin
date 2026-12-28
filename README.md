@@ -2,8 +2,9 @@
 
 Requin is a chess engine written in Rust. It is a port of
 [OxRequin](https://github.com/jamestjw/oxrequin), an engine written in OxCaml.
-Requin evaluates positions only with a neural network (NNUE). It searches the
-same tree as OxRequin commit `a28d27d`, node for node, and it searches
+Requin evaluates positions with a neural network (NNUE). Only the mate with
+bishop and knight against a lone king uses a formula instead. Requin searches the
+same tree as OxRequin `v0.1.31`, node for node, and it searches
 [more than twice as many nodes per second](SPEED.md).
 
 ## Build and run
@@ -16,7 +17,7 @@ cargo build --release
 printf 'position startpos\ngo depth 10\n' | ./target/release/requin
 ```
 
-The last line of the output is the chosen move, `bestmove c2c4`.
+The last line of the output is the chosen move, `bestmove e2e4`.
 
 To play against the engine, add `target/release/requin` to a chess GUI that
 supports the Universal Chess Interface (UCI). The program contains its network,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::testing::{after, load};
+use crate::types::Colour;
 
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
@@ -294,6 +295,35 @@ fn a_winning_side_avoids_repetitions() {
         let best = search(&after(start, moves), Limits::depth(depth)).0;
         assert_ne!(best.unwrap().to_string(), drawing);
     }
+}
+
+fn plays_bishop_and_knight_mate(fen: &str, defender: Colour) {
+    let tables = [(); 2].map(|_| TranspositionTable::new(4).unwrap());
+    let (mut pos, mut line) = load(fen);
+    for ply in 0..100 {
+        assert!(!pos.is_draw(0), "draw after {ply} plies from {fen}");
+        let engine = Engine {
+            network: &Network::default(),
+            table: &tables[pos.side_to_move().index()],
+            tablebase: &Tablebase::default(),
+            cancel: &AtomicBool::new(false),
+            threads: 1,
+        };
+        let root = (pos.clone(), line.clone());
+        let Some(m) = engine.best_move(&root, Limits::depth(7), &mut |_| {}) else {
+            assert!(pos.in_check(), "stalemate after {ply} plies from {fen}");
+            assert_eq!(pos.side_to_move(), defender);
+            return;
+        };
+        pos = pos.play(m, &mut line);
+    }
+    panic!("no mate within fifty moves from {fen}");
+}
+
+#[test]
+fn bishop_and_knight_mate_within_fifty_moves() {
+    plays_bishop_and_knight_mate("8/8/2KB4/7k/8/8/6N1/8 b - - 0 3", Colour::Black);
+    plays_bishop_and_knight_mate("5K2/8/3n4/7k/2b5/8/8/8 b - - 0 1", Colour::White);
 }
 
 #[test]
