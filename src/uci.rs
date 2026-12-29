@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use crate::movegen;
 use crate::nnue::Network;
 use crate::position::{Line, Position};
-use crate::search::{Engine, Info, Limits};
+use crate::search::{Engine, Info, Limits, Signals};
 use crate::syzygy::Tablebase;
 use crate::time::Clock;
 use crate::tt::{self, TranspositionTable};
@@ -21,7 +21,8 @@ const NO_PATH: &str = "<empty>";
 type Send = Arc<dyn Fn(String) + std::marker::Send + Sync>;
 
 struct Running {
-    cancel: Arc<AtomicBool>,
+    signals: Arc<Signals>,
+    is_endless: bool,
     bestmove_gate: Option<Sender<()>>,
     thread: JoinHandle<()>,
 }
@@ -104,10 +105,11 @@ impl Uci {
             "uci" => self.identify(),
             "stop" => {
                 if let Some(running) = &self.running {
-                    running.cancel.store(true, Relaxed);
+                    running.signals.cancel.store(true, Relaxed);
                 }
                 self.finish();
             }
+            "ponderhit" => self.ponderhit(),
             "ucinewgame" => {
                 self.finish();
                 self.table.clear();
@@ -142,11 +144,21 @@ impl Uci {
             return;
         };
         if running.bestmove_gate.is_some() {
-            running.cancel.store(true, Relaxed);
+            running.signals.cancel.store(true, Relaxed);
         }
         drop(running.bestmove_gate);
         if running.thread.join().is_err() {
             panic!("the search thread panicked");
+        }
+    }
+
+    fn ponderhit(&mut self) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        running.signals.pondering.store(false, Relaxed);
+        if !running.is_endless {
+            running.bestmove_gate = None;
         }
     }
 
@@ -167,6 +179,7 @@ impl Uci {
         self.send(format!(
             "option name Hash type spin default {hash} min 1 max {max_hash}"
         ));
+        self.send("option name Ponder type check default false");
         self.send(format!(
             "option name EvalFile type string default {}",
             self.default_network
@@ -228,36 +241,47 @@ impl Uci {
         let (clock, depth) = parse_go(args);
         let budget = clock.budget(self.game.0.side_to_move(), self.overhead);
         let is_endless = depth.is_none() && budget.is_none();
+        let is_pondering = args.contains(&"ponder");
+        let must_wait_for_gui = is_endless || is_pondering;
         let limits = Limits {
             depth: depth.unwrap_or(MAX_PLY as i32),
             budget,
         };
-        let cancel = Arc::new(AtomicBool::new(false));
+        let signals = Arc::new(Signals {
+            pondering: AtomicBool::new(is_pondering),
+            ..Signals::default()
+        });
         let (send, game) = (self.send.clone(), self.game.clone());
         let (network, table) = (self.network.clone(), self.table.clone());
         let (tablebase, threads) = (self.tablebase.clone(), self.threads);
-        let is_cancelled = cancel.clone();
+        let search_signals = signals.clone();
         let (sender, gate_opened) = channel();
-        let bestmove_gate = is_endless.then_some(sender);
+        let bestmove_gate = must_wait_for_gui.then_some(sender);
         let thread = std::thread::spawn(move || {
             let engine = Engine {
                 network: &network,
                 table: &table,
                 tablebase: &tablebase,
-                cancel: &is_cancelled,
+                signals: &search_signals,
                 threads,
             };
-            let best = engine.best_move(&game, limits, &mut |info| send(format_info(info)));
+            let mut expected_reply = None;
+            let best = engine.best_move(&game, limits, &mut |info| {
+                expected_reply = info.pv.get(1).copied();
+                send(format_info(info));
+            });
             let best = best.map_or("0000".to_string(), |m| m.to_string());
-            if is_endless {
-                // UCI forbids `bestmove` from an endless search before `stop`, even after the
-                // last depth.
+            let ponder = expected_reply.map_or(String::new(), |m| format!(" ponder {m}"));
+            if must_wait_for_gui {
+                // UCI forbids `bestmove` from an endless search before `stop`, and from a pondering
+                // one before `ponderhit` or `stop`, even after the last depth.
                 let _ = gate_opened.recv();
             }
-            send(format!("bestmove {best}"));
+            send(format!("bestmove {best}{ponder}"));
         });
         self.running = Some(Running {
-            cancel,
+            signals,
+            is_endless,
             bestmove_gate,
             thread,
         });

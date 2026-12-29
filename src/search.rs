@@ -246,11 +246,17 @@ impl Limits {
     }
 }
 
+#[derive(Default)]
+pub struct Signals {
+    pub cancel: AtomicBool,
+    pub pondering: AtomicBool,
+}
+
 pub struct Engine<'a> {
     pub network: &'a Network,
     pub table: &'a TranspositionTable,
     pub tablebase: &'a Tablebase,
-    pub cancel: &'a AtomicBool,
+    pub signals: &'a Signals,
     pub threads: usize,
 }
 
@@ -262,6 +268,10 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    fn is_pondering(&self) -> bool {
+        self.engine.signals.pondering.load(Relaxed)
+    }
+
     fn is_over_hard_limit(&self) -> bool {
         self.limits
             .budget
@@ -301,7 +311,7 @@ impl Engine<'_> {
             }
             let mut main = Worker::new(&search, root.clone(), None);
             let best = main.deepen(&moves, Some(on_info));
-            self.cancel.store(true, Relaxed);
+            self.signals.cancel.store(true, Relaxed);
             Some(best)
         })
     }
@@ -328,6 +338,7 @@ struct Worker<'a> {
     diagnostics: Diagnostics,
     iteration: i32,
     ticks: u32,
+    moves_on_ponderhit: bool,
 }
 
 impl<'a> Worker<'a> {
@@ -356,6 +367,7 @@ impl<'a> Worker<'a> {
             },
             iteration: 0,
             ticks: 0,
+            moves_on_ponderhit: false,
         }
     }
 
@@ -380,8 +392,14 @@ impl<'a> Worker<'a> {
                 0
             };
             best_move = result.best_move;
-            if self.should_stop(&result, stability, &previous_scores) {
+            if self.is_finished(&result) {
                 break;
+            }
+            if self.is_over_soft_limit(&result, stability, &previous_scores) {
+                if !self.search.is_pondering() {
+                    break;
+                }
+                self.moves_on_ponderhit = true;
             }
             previous_scores.push(result.best_score);
             let mut scores = result.scores;
@@ -391,14 +409,13 @@ impl<'a> Worker<'a> {
         best_move
     }
 
-    fn should_stop(&self, result: &RootResult, stability: u32, previous_scores: &[i32]) -> bool {
+    fn is_finished(&self, result: &RootResult) -> bool {
         let depth = self.iteration;
         let mate_distance = MATE - result.best_score.abs();
         let is_proven_mate = result.best_score.abs() > MATE_IN_MAX_PLY && mate_distance <= depth;
         depth >= self.search.limits.depth
             || is_proven_mate
-            || self.search.engine.cancel.load(Relaxed)
-            || self.is_over_soft_limit(result, stability, previous_scores)
+            || self.search.engine.signals.cancel.load(Relaxed)
     }
 
     fn is_over_soft_limit(
@@ -553,8 +570,9 @@ impl<'a> Worker<'a> {
             if let Some(shared) = self.shared_counts {
                 shared.publish(&self.counts);
             }
-            let is_stopped =
-                self.search.engine.cancel.load(Relaxed) || self.search.is_over_hard_limit();
+            let is_out_of_time = self.moves_on_ponderhit || self.search.is_over_hard_limit();
+            let is_stopped = self.search.engine.signals.cancel.load(Relaxed)
+                || is_out_of_time && !self.search.is_pondering();
             let has_a_move_to_play = self.iteration > 1;
             if has_a_move_to_play && is_stopped {
                 return Err(Stopped);

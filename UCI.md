@@ -24,6 +24,7 @@ Requin limits a number to the range of its option.
 | `Threads` | 1 | 1 to the number of CPU threads | Number of search threads. |
 | `Hash` | 24 | 1 to 32768 | Size of the hash table in MB. A new size clears the table. |
 | `Move Overhead` | 30 | 0 to 5000 | Milliseconds that the engine subtracts from its time for each move. |
+| `Ponder` | `false` | `true` or `false` | Tells the GUI that the engine supports [pondering](#pondering). The value does not change the search. |
 | `EvalFile` | `<empty>` | A path or `<empty>` | Network file. `<empty>` selects the network in the program. |
 | `SyzygyPath` | `<empty>` | Paths or `<empty>` | Directories with Syzygy tables. `<empty>` disables the tables. |
 
@@ -72,8 +73,9 @@ All times are in milliseconds.
 | `winc`, `binc` | Increment for White and Black. The default is 0. |
 | `movestogo` | Moves until the next time control, 1 to 50. The default is 20. |
 | `infinite` | No limit. The engine ignores it if the command has another limit. |
+| `ponder` | Searches during the opponent's turn. See [Pondering](#pondering). |
 
-The engine ignores every other argument, including `nodes`, `mate`, `ponder`, and
+The engine ignores every other argument, including `nodes`, `mate`, and
 `searchmoves`. It also ignores a value that is not valid.
 
 If a `go` command has no valid depth, `movetime`, or clock for the side to move,
@@ -105,13 +107,30 @@ limit:
 At the hard limit, the engine stops in the middle of a depth. It then plays the
 best move of the last completed depth. Depth 1 always finishes.
 
+### Pondering
+
+The engine can think during the opponent's turn. `bestmove e2e4 ponder e7e5`
+names the reply that the engine expects.
+
+1. The GUI plays `e2e4` and sends the position after `e7e5`. It then sends
+   `go ponder` with the usual clock arguments.
+2. If the opponent plays `e7e5`, the GUI sends `ponderhit`. The search continues
+   with its normal limits.
+3. If the opponent plays another move, the GUI sends `stop` and ignores the
+   `bestmove`. It then starts a new search.
+
+The engine sends no `bestmove` before `ponderhit` or `stop`. The time limits count
+from `go ponder`. If the engine has already used its time when `ponderhit`
+arrives, it moves at once.
+
 ## Commands during a search
 
 | Command | Effect |
 | --- | --- |
 | `stop` | Stops the search. The engine sends one `bestmove`. |
+| `ponderhit` | Applies the limits of `go ponder` to the search. |
 | `isready`, `uci` | The engine replies at once, and the search continues. |
-| `position`, `setoption`, `ucinewgame`, `go`, `quit` | The command waits for the search to finish. If the search has no limit, the command stops it. |
+| `position`, `setoption`, `ucinewgame`, `go`, `quit` | The command waits for the search to finish. If the search has no limit or is pondering, the command stops it. |
 
 The end of the input has the same effect as `quit`.
 
@@ -131,5 +150,6 @@ The engine sends one `info` line after each depth. It contains these fields:
 | `tbhits` | Positions found in the Syzygy tables. The field is absent if there are none. |
 | `pv` | The best line of moves. |
 
-The last line is `bestmove` and the move. If the side to move has no legal move,
-the line is `bestmove 0000`.
+The last line is `bestmove` and the move. `ponder` and the reply that the engine
+expects follow if its best line has a second move. If the side to move has no
+legal move, the line is `bestmove 0000`.

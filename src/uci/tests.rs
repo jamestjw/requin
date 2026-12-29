@@ -42,6 +42,17 @@ impl Session {
         self.replies()
     }
 
+    fn wait_for_move(&mut self) -> Vec<String> {
+        let start = Instant::now();
+        let mut replies = Vec::new();
+        while moves(&replies) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "{replies:?}");
+            std::thread::sleep(Duration::from_millis(1));
+            replies.extend(self.replies());
+        }
+        replies
+    }
+
     fn search(&mut self, commands: &[&str]) -> Vec<String> {
         let without_speed = |line: &String| {
             let words: Vec<&str> = line.split(' ').collect();
@@ -66,6 +77,7 @@ fn moves(replies: &[String]) -> usize {
 }
 
 const OPENING_SEARCH: [&str; 2] = ["position startpos moves e2e4", "go depth 4"];
+const MATE_IN_ONE: &str = "position fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1";
 const FORCED: &str = "position fen k7/8/8/8/8/5n2/6b1/7K w - - 0 1";
 
 #[test]
@@ -235,6 +247,77 @@ fn any_command_that_needs_the_search_to_finish_ends_an_endless_one() {
     session.send(&["go infinite"]);
     assert!(!session.uci.handle("quit"));
     assert_eq!(moves(&session.replies()), 1);
+}
+
+#[test]
+fn a_pondering_search_ignores_its_limits_until_ponderhit() {
+    let mut session = Session::new();
+    for (position, go) in [
+        ("position startpos", "go ponder movetime 40"),
+        ("position startpos", "go wtime 200 btime 200 ponder"),
+        ("position startpos", "go ponder depth 2"),
+        (MATE_IN_ONE, "go ponder wtime 60000 btime 60000"),
+    ] {
+        session.send(&[position, go]);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(moves(&session.replies()), 0, "{go}");
+        session.send(&["ponderhit"]);
+        assert_eq!(moves(&session.wait_for_move()), 1, "{go}");
+        let replies = session.send(&["ponderhit", "stop", "ponderhit"]);
+        assert_eq!(moves(&replies), 0, "{go}");
+    }
+}
+
+#[test]
+fn ponderhit_keeps_the_rest_of_the_time_budget() {
+    let mut session = Session::new();
+    let start = Instant::now();
+    session.send(&["go ponder movetime 400", "ponderhit"]);
+    let replies = session.send(&["position startpos"]);
+    assert_eq!(moves(&replies), 1);
+    assert!(start.elapsed() >= Duration::from_millis(150));
+}
+
+#[test]
+fn ponderhit_without_limits_keeps_searching_until_stop() {
+    let mut session = Session::new();
+    session.send(&[MATE_IN_ONE, "go ponder", "ponderhit"]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(moves(&session.replies()), 0);
+    assert_eq!(moves(&session.send(&["stop"])), 1);
+}
+
+#[test]
+fn a_wrong_guess_ends_the_pondering_search_with_one_move() {
+    for command in ["stop", "position startpos", "ucinewgame", "go depth 1"] {
+        let mut session = Session::new();
+        let replies = session.run(&[
+            "setoption name Threads value 2",
+            "go ponder wtime 6000000 btime 6000000",
+            command,
+        ]);
+        let expected = 1 + usize::from(command == "go depth 1");
+        assert_eq!(moves(&replies), expected, "{command}");
+    }
+    let mut session = Session::new();
+    session.send(&["go ponder wtime 6000000 btime 6000000"]);
+    assert!(!session.uci.handle("quit"));
+    assert_eq!(moves(&session.replies()), 1);
+}
+
+#[test]
+fn bestmove_names_the_reply_that_the_engine_expects() {
+    let mut session = Session::new();
+    let replies = session.run(&["go depth 6"]);
+    let [info, best] = &replies[replies.len() - 2..] else {
+        unreachable!()
+    };
+    let (_, pv) = info.split_once(" pv ").unwrap();
+    let line: Vec<&str> = pv.split(' ').take(2).collect();
+    assert_eq!(*best, format!("bestmove {} ponder {}", line[0], line[1]));
+
+    let replies = session.run(&[MATE_IN_ONE, "go depth 6"]);
+    assert_eq!(replies.last().unwrap(), "bestmove g6g7");
 }
 
 #[test]

@@ -1,10 +1,9 @@
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::movepick::Stage;
 use crate::nnue::Network;
 use crate::position::Position;
-use crate::search::{Engine, FailHighs, Info, Limits};
+use crate::search::{Engine, FailHighs, Info, Limits, Signals};
 use crate::syzygy::Tablebase;
 use crate::tt::TranspositionTable;
 
@@ -187,7 +186,7 @@ fn run_case(network: &Network, case: &Case) -> (Info, Duration) {
         network,
         table: &TranspositionTable::default(),
         tablebase: &Tablebase::default(),
-        cancel: &AtomicBool::new(false),
+        signals: &Signals::default(),
         threads: 1,
     };
     let mut last_info = None;
