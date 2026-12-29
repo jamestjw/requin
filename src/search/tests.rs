@@ -10,7 +10,7 @@ fn search(root: &(Position, Line), limits: Limits) -> (Option<Move>, Vec<Info>) 
         network: &Network::default(),
         table: &TranspositionTable::default(),
         tablebase: &Tablebase::default(),
-        cancel: &AtomicBool::new(false),
+        signals: &Signals::default(),
         threads: 1,
     }
     .best_move(root, limits, &mut |info| infos.push(info.clone()));
@@ -31,7 +31,7 @@ fn with_worker<T>(root: &(Position, Line), f: impl FnOnce(&mut Worker) -> T) -> 
         network: &Network::default(),
         table: &TranspositionTable::new(1).unwrap(),
         tablebase: &Tablebase::default(),
-        cancel: &AtomicBool::new(false),
+        signals: &Signals::default(),
         threads: 1,
     };
     let search = Search {
@@ -306,7 +306,7 @@ fn plays_bishop_and_knight_mate(fen: &str, defender: Colour) {
             network: &Network::default(),
             table: &tables[pos.side_to_move().index()],
             tablebase: &Tablebase::default(),
-            cancel: &AtomicBool::new(false),
+            signals: &Signals::default(),
             threads: 1,
         };
         let root = (pos.clone(), line.clone());
@@ -358,21 +358,66 @@ fn a_budget_stops_the_search_but_does_not_change_it() {
 }
 
 #[test]
+fn a_pondering_search_outlives_its_limits_and_stops_inside_the_depth_after_ponderhit() {
+    for (soft, hard) in [(1, 600_000), (100, 100)] {
+        let signals = &Signals {
+            pondering: AtomicBool::new(true),
+            ..Signals::default()
+        };
+        let limits = Limits {
+            depth: MAX_PLY as i32,
+            budget: Some(Budget::from_millis(soft, hard)),
+        };
+        let (start_next_depth, next_depth_started) = std::sync::mpsc::channel();
+        let mut depths = Vec::new();
+        let mut depth_at_ponderhit = None;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                if next_depth_started.recv().is_ok() {
+                    std::thread::sleep(Duration::from_millis(10));
+                    signals.pondering.store(false, Relaxed);
+                }
+            });
+            let engine = Engine {
+                network: &Network::default(),
+                table: &TranspositionTable::default(),
+                tablebase: &Tablebase::default(),
+                signals,
+                threads: 1,
+            };
+            engine.best_move(&Position::start(), limits, &mut |info| {
+                depths.push(info.depth);
+                if depth_at_ponderhit.is_none() && info.elapsed >= Duration::from_millis(200) {
+                    depth_at_ponderhit = Some(info.depth);
+                    start_next_depth.send(()).unwrap();
+                }
+            });
+            drop(start_next_depth);
+        });
+        assert!(depth_at_ponderhit.is_some(), "{soft} {hard} {depths:?}");
+        assert_eq!(depths.last().copied(), depth_at_ponderhit, "{soft} {hard}");
+    }
+}
+
+#[test]
 fn a_cancelled_search_returns_the_move_of_the_last_completed_depth() {
     for (threads, stop_after) in [(1, 0), (2, 0), (3, 3)] {
-        let cancel = AtomicBool::new(stop_after == 0);
+        let signals = Signals {
+            cancel: AtomicBool::new(stop_after == 0),
+            ..Signals::default()
+        };
         let mut infos = Vec::new();
         let best = Engine {
             network: &Network::default(),
             table: &TranspositionTable::default(),
             tablebase: &Tablebase::default(),
-            cancel: &cancel,
+            signals: &signals,
             threads,
         }
         .best_move(&Position::start(), Limits::depth(30), &mut |info| {
             infos.push(info.clone());
             if info.depth == stop_after {
-                cancel.store(true, Relaxed);
+                signals.cancel.store(true, Relaxed);
             }
         });
         let depths: Vec<i32> = infos.iter().map(|info| info.depth).collect();
