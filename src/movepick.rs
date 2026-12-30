@@ -1,11 +1,12 @@
 use arrayvec::ArrayVec;
 
-use crate::history::History;
+use crate::history::{EarlierMoves, History};
 use crate::movegen::{self, MAX_MOVES, Wanted};
 use crate::position::Position;
 use crate::types::{Move, MoveKind, Piece, PieceType};
 
 const GOOD_CAPTURE: i32 = 2_000_000;
+const CAPTURE_HISTORY_PERCENT: i32 = 89;
 
 pub type Killers = ArrayVec<Move, 2>;
 
@@ -52,6 +53,10 @@ impl RankedMove {
 
     fn unpack(self) -> Option<Move> {
         Move::from_bits(self.0 as u16)
+    }
+
+    fn tiebreak(self) -> usize {
+        (self.0 >> 16) as u16 as usize
     }
 }
 
@@ -116,16 +121,18 @@ pub struct MovePicker {
     stage: Stage,
     hash_move: Option<Move>,
     killers: Killers,
+    earlier: EarlierMoves,
     current: Ranked,
     bad_captures: ArrayVec<RankedMove, MAX_MOVES>,
 }
 
 impl MovePicker {
-    pub fn new(hash_move: Option<Move>, killers: Killers) -> MovePicker {
+    pub fn new(hash_move: Option<Move>, killers: Killers, earlier: EarlierMoves) -> MovePicker {
         let mut picker = MovePicker {
             stage: Stage::Hash,
             hash_move,
             killers,
+            earlier,
             current: Ranked::default(),
             bad_captures: ArrayVec::new(),
         };
@@ -156,7 +163,9 @@ impl MovePicker {
 
     fn fill(&mut self, pos: &Position, history: &History) {
         let is_hash = |m| self.hash_move == Some(m);
-        let quiet_score = |m| history.get(m, pos.moved_piece(m));
+        let quiet_score = |m| history.quiet(pos, m, self.earlier);
+        let capture_score =
+            |m| capture_score(pos, m) + history.capture(pos, m) * CAPTURE_HISTORY_PERCENT / 100;
         match self.stage {
             Stage::Hash => {}
             Stage::Evasions => {
@@ -166,9 +175,9 @@ impl MovePicker {
                         if !pos.is_capture(m) {
                             quiet_score(m)
                         } else if is_good_capture(pos, m) {
-                            GOOD_CAPTURE + capture_score(pos, m)
+                            GOOD_CAPTURE + capture_score(m)
                         } else {
-                            -GOOD_CAPTURE + capture_score(pos, m)
+                            -GOOD_CAPTURE + capture_score(m)
                         }
                     })
                 });
@@ -177,12 +186,11 @@ impl MovePicker {
                 let moves = movegen::generate(pos, Wanted::CapturesAndQueening);
                 let first_generated_wins_ties = moves.iter().rev();
                 self.current.fill(first_generated_wins_ties, |m| {
-                    (!is_hash(m)).then(|| capture_score(pos, m))
+                    (!is_hash(m)).then(|| capture_score(m))
                 });
             }
             Stage::Killers => self.current.fill(&self.killers, |m| {
-                let is_quiet = !pos.is_capture(m) && !m.is_promotion();
-                (is_quiet && !is_hash(m) && pos.is_playable(m)).then_some(0)
+                (pos.is_quiet(m) && !is_hash(m) && pos.is_playable(m)).then_some(0)
             }),
             Stage::Quiets => {
                 let moves = movegen::generate(pos, Wanted::Quiets);
@@ -191,8 +199,12 @@ impl MovePicker {
                 });
             }
             Stage::BadCaptures => {
-                let worst_first = self.bad_captures.iter().rev().copied();
-                self.current.0.extend(worst_first);
+                let rescored = self.bad_captures.iter().filter_map(|ranked| {
+                    let m = ranked.unpack()?;
+                    Some(RankedMove::new(m, capture_score(m), ranked.tiebreak()))
+                });
+                self.current.0.extend(rescored);
+                self.current.0.sort_unstable();
             }
         }
     }

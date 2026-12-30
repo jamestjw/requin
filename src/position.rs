@@ -194,6 +194,10 @@ impl Position {
         (self.piece_on(m.dst()).is_some() && !m.is_castling()) || m.is_en_passant()
     }
 
+    pub fn is_quiet(&self, m: Move) -> bool {
+        !self.is_capture(m) && !m.is_promotion()
+    }
+
     pub fn key(&self) -> u64 {
         mix_rule50(self.key, self.rule50)
     }

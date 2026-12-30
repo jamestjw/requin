@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
+use crate::history::History;
 use crate::movegen;
 use crate::nnue::Network;
 use crate::position::{Line, Position};
@@ -24,7 +25,7 @@ struct Running {
     signals: Arc<Signals>,
     is_endless: bool,
     bestmove_gate: Option<Sender<()>>,
-    thread: JoinHandle<()>,
+    thread: JoinHandle<Vec<History>>,
 }
 
 pub struct Startup {
@@ -38,13 +39,19 @@ pub struct Uci {
     game: (Position, Line),
     overhead: i64,
     hash_megabytes: usize,
-    threads: usize,
+    histories: Vec<History>,
     table: Arc<TranspositionTable>,
     network: Arc<Network>,
     tablebase: Arc<Tablebase>,
     default_network: String,
     default_tablebase: String,
     running: Option<Running>,
+}
+
+fn fresh_histories(threads: usize) -> Vec<History> {
+    std::iter::repeat_with(History::default)
+        .take(threads)
+        .collect()
 }
 
 fn max_threads() -> usize {
@@ -76,7 +83,7 @@ impl Uci {
             game: Position::start(),
             overhead: DEFAULT_OVERHEAD,
             hash_megabytes: tt::DEFAULT_MEGABYTES,
-            threads: 1,
+            histories: fresh_histories(1),
             table: Arc::default(),
             network: Arc::new(startup.network),
             tablebase: Arc::new(
@@ -113,6 +120,7 @@ impl Uci {
             "ucinewgame" => {
                 self.finish();
                 self.table.clear();
+                self.histories.fill_with(History::default);
                 self.game = Position::start();
             }
             "position" => {
@@ -147,9 +155,7 @@ impl Uci {
             running.signals.cancel.store(true, Relaxed);
         }
         drop(running.bestmove_gate);
-        if running.thread.join().is_err() {
-            panic!("the search thread panicked");
-        }
+        self.histories = running.thread.join().expect("the search thread panicked");
     }
 
     fn ponderhit(&mut self) {
@@ -204,7 +210,12 @@ impl Uci {
                 self.send(format!("info string {}", self.tablebase.status()));
             }
             ("move overhead", Some(n)) => self.overhead = n.clamp(0, MAX_OVERHEAD),
-            ("threads", Some(n)) => self.threads = n.clamp(1, max_threads() as i64) as usize,
+            ("threads", Some(n)) => {
+                let threads = n.clamp(1, max_threads() as i64) as usize;
+                if threads != self.histories.len() {
+                    self.histories = fresh_histories(threads);
+                }
+            }
             ("hash", Some(n)) => self.set_hash(n.clamp(1, tt::MAX_MEGABYTES as i64) as usize),
             _ => {}
         }
@@ -214,6 +225,7 @@ impl Uci {
         match path.map_or_else(|| Ok(Network::default()), Network::load) {
             Ok(network) => {
                 self.table.clear();
+                self.histories.fill_with(History::default);
                 self.network = Arc::new(network);
                 let fingerprint = self.network.fingerprint();
                 self.send(format!("info string EvalFile {fingerprint}"));
@@ -253,7 +265,8 @@ impl Uci {
         });
         let (send, game) = (self.send.clone(), self.game.clone());
         let (network, table) = (self.network.clone(), self.table.clone());
-        let (tablebase, threads) = (self.tablebase.clone(), self.threads);
+        let tablebase = self.tablebase.clone();
+        let mut histories = std::mem::take(&mut self.histories);
         let search_signals = signals.clone();
         let (sender, gate_opened) = channel();
         let bestmove_gate = must_wait_for_gui.then_some(sender);
@@ -263,10 +276,9 @@ impl Uci {
                 table: &table,
                 tablebase: &tablebase,
                 signals: &search_signals,
-                threads,
             };
             let mut expected_reply = None;
-            let best = engine.best_move(&game, limits, &mut |info| {
+            let best = engine.best_move(&game, limits, &mut histories, &mut |info| {
                 expected_reply = info.pv.get(1).copied();
                 send(format_info(info));
             });
@@ -278,6 +290,7 @@ impl Uci {
                 let _ = gate_opened.recv();
             }
             send(format!("bestmove {best}{ponder}"));
+            histories
         });
         self.running = Some(Running {
             signals,

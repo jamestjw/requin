@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use crate::endgame;
-use crate::history::History;
+use crate::history::{EarlierMoves, History, PieceTo};
 use crate::movegen::{self, MoveList, Wanted};
 use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
 use crate::nnue::{Accumulators, Network};
@@ -19,15 +19,16 @@ use crate::types::{
     DRAW, INFINITE, MATE, MATE_IN_MAX_PLY, MAX_PLY, Move, PieceType, TB_WIN, TB_WIN_IN_MAX_PLY,
 };
 
-const ASPIRATION_WINDOW: i32 = 100;
+const ASPIRATION_WINDOW: i32 = 120;
 const TICKS_PER_CHECK: u32 = 2048;
 
 const NULL_MOVE_REDUCTION: i32 = 3;
 const REVERSE_FUTILITY_MAX_DEPTH: i32 = 6;
-const REVERSE_FUTILITY_MARGIN: i32 = 170;
+const REVERSE_FUTILITY_MARGIN: i32 = 174;
 const LATE_MOVE_MIN_DEPTH: i32 = 3;
 const LATE_MOVE_MIN_INDEX: usize = 3;
-const LATE_MOVE_HISTORY_BONUS: i32 = 2000;
+const LATE_MOVE_HISTORY_PER_PLY: i32 = 5400;
+const LATE_MOVE_HISTORY_MAX_PLIES: i32 = 3;
 const LATE_QUIET_PRUNING_DEPTH: i32 = 2;
 const LATE_QUIET_PRUNING_INDEX: usize = 4;
 const LOSING_MOVE_MAX_DEPTH: i32 = 8;
@@ -44,8 +45,8 @@ static LATE_MOVE_REDUCTIONS: LazyLock<Box<[[u8; 256]; MAX_PLY + 1]>> = LazyLock:
     let mut table = Box::new([[0; 256]; MAX_PLY + 1]);
     for (depth, row) in table.iter_mut().enumerate().skip(1) {
         for (index, reduction) in row.iter_mut().enumerate().skip(1) {
-            let growth = (depth as f64).ln() * (index as f64).ln() / 2.25;
-            *reduction = ((0.75 + growth) as usize).clamp(1, 8).min(depth - 1) as u8;
+            let growth = (depth as f64).ln() * (index as f64).ln() / 2.4;
+            *reduction = ((0.82 + growth) as usize).clamp(1, 8).min(depth - 1) as u8;
         }
     }
     table
@@ -58,9 +59,10 @@ fn depth_reduction(depth: i32, index: usize) -> i32 {
     LATE_MOVE_REDUCTIONS[(depth as usize).min(MAX_PLY)][index.min(255)].into()
 }
 
-fn futility_margin(depth: i32, index: usize) -> Option<i32> {
+fn futility_margin(depth: i32, index: usize, history: impl Fn() -> i32) -> Option<i32> {
     let reduced_depth = (depth - 1 - depth_reduction(depth, index)).max(0);
-    (reduced_depth <= FUTILITY_MAX_REDUCED_DEPTH).then_some(160 + 110 * reduced_depth)
+    (reduced_depth <= FUTILITY_MAX_REDUCED_DEPTH)
+        .then(|| 29 + 93 * reduced_depth + history() * 21 / 1000)
 }
 
 pub struct Stopped;
@@ -257,7 +259,6 @@ pub struct Engine<'a> {
     pub table: &'a TranspositionTable,
     pub tablebase: &'a Tablebase,
     pub signals: &'a Signals,
-    pub threads: usize,
 }
 
 struct Search<'a> {
@@ -284,8 +285,12 @@ impl Engine<'_> {
         &self,
         root: &(Position, Line),
         limits: Limits,
+        histories: &mut [History],
         on_info: &mut dyn FnMut(&Info),
     ) -> Option<Move> {
+        let (history, helper_histories) = histories
+            .split_first_mut()
+            .expect("a search has at least one thread");
         assert!((1..=MAX_PLY as i32).contains(&limits.depth));
         let mut moves = movegen::legal(&root.0);
         moves.reverse();
@@ -296,20 +301,23 @@ impl Engine<'_> {
             engine: self,
             limits,
             start: Instant::now(),
-            helpers: (1..self.threads).map(|_| SharedCounts::default()).collect(),
+            helpers: helper_histories
+                .iter()
+                .map(|_| SharedCounts::default())
+                .collect(),
         };
         std::thread::scope(|scope| {
-            for counts in &search.helpers {
+            for (counts, history) in search.helpers.iter().zip(helper_histories) {
                 let (search, moves, root) = (&search, &moves, root.clone());
                 let help = move || {
-                    Worker::new(search, root, Some(counts)).deepen(moves, None);
+                    Worker::new(search, root, history, Some(counts)).deepen(moves, None);
                 };
                 if let Err(error) = Builder::new().spawn_scoped(scope, help) {
                     eprintln!("Cannot start all search threads: {error}");
                     break;
                 }
             }
-            let mut main = Worker::new(&search, root.clone(), None);
+            let mut main = Worker::new(&search, root.clone(), history, None);
             let best = main.deepen(&moves, Some(on_info));
             self.signals.cancel.store(true, Relaxed);
             Some(best)
@@ -330,8 +338,9 @@ struct Worker<'a> {
     line: Line,
     table: &'a TranspositionTable,
     accumulators: Accumulators<'a>,
-    history: History,
+    history: &'a mut History,
     killers: [Killers; MAX_PLY],
+    moves_played: [Option<PieceTo>; MAX_PLY],
     shared_counts: Option<&'a SharedCounts>,
     counts: Counts,
     deepest_ply: usize,
@@ -345,6 +354,7 @@ impl<'a> Worker<'a> {
     fn new(
         search: &'a Search<'a>,
         (root, line): (Position, Line),
+        history: &'a mut History,
         shared_counts: Option<&'a SharedCounts>,
     ) -> Worker<'a> {
         Worker {
@@ -353,8 +363,9 @@ impl<'a> Worker<'a> {
             accumulators: Accumulators::new(search.engine.network, &root),
             root,
             line,
-            history: History::default(),
+            history,
             killers: [const { ArrayVec::new_const() }; MAX_PLY],
+            moves_played: [None; MAX_PLY],
             shared_counts,
             counts: Counts::default(),
             deepest_ply: 0,
@@ -496,7 +507,6 @@ impl<'a> Worker<'a> {
         if self.shared_counts.is_none() {
             self.table.new_search();
         }
-        self.history.decay();
         let depth = self.iteration;
         let start_nodes = self.counts.nodes();
         let mut best_move = moves[0];
@@ -516,9 +526,8 @@ impl<'a> Worker<'a> {
                 let reduction = if best_score > MATE_IN_MAX_PLY {
                     0
                 } else {
-                    let root = &self.root;
-                    let is_quiet = !root.is_capture(m) && !m.is_promotion();
-                    self.late_move_reduction(root, m, is_quiet, depth, index, true)
+                    let earlier = EarlierMoves::default();
+                    self.late_move_reduction(&self.root, m, earlier, depth, index, true)
                 };
                 let mut score =
                     self.search_root_move(m, depth - reduction, above, Node::NullWindow)?;
@@ -553,6 +562,7 @@ impl<'a> Worker<'a> {
         window: Window,
         node: Node,
     ) -> Result<i32, Stopped> {
+        self.moves_played[0] = Some(PieceTo::new(&self.root, m));
         let child = self.root.play(m, &mut self.line);
         self.accumulators.enter(1, child.change());
         Ok(-self.search(&child, depth - 1, window.for_opponent(), 1, node)?)
@@ -585,17 +595,26 @@ impl<'a> Worker<'a> {
         &self,
         pos: &Position,
         m: Move,
-        is_quiet: bool,
+        earlier: EarlierMoves,
         depth: i32,
         index: usize,
         is_pv: bool,
     ) -> i32 {
         let reduction = depth_reduction(depth, index);
-        if reduction == 0 || !is_quiet || pos.in_check() {
+        if reduction == 0 || !pos.is_quiet(m) || pos.in_check() {
             return 0;
         }
-        let has_good_history = self.history.get(m, pos.moved_piece(m)) >= LATE_MOVE_HISTORY_BONUS;
-        (reduction - i32::from(has_good_history) - i32::from(is_pv)).max(0)
+        let history_plies = (self.history.quiet(pos, m, earlier) / LATE_MOVE_HISTORY_PER_PLY)
+            .clamp(-LATE_MOVE_HISTORY_MAX_PLIES, LATE_MOVE_HISTORY_MAX_PLIES);
+        (reduction - history_plies - i32::from(is_pv)).clamp(0, depth - 1)
+    }
+
+    fn earlier_moves(&self, ply: usize) -> EarlierMoves {
+        let played = |plies_ago| self.moves_played[ply.checked_sub(plies_ago)?];
+        EarlierMoves {
+            opponent: played(1),
+            own: played(2),
+        }
     }
 
     fn search_move(
@@ -608,6 +627,7 @@ impl<'a> Worker<'a> {
         node: Node,
     ) -> Result<i32, Stopped> {
         self.table.prefetch(pos.approximate_key_after(m));
+        self.moves_played[ply] = Some(PieceTo::new(pos, m));
         let child = pos.play(m, &mut self.line);
         self.accumulators.enter(ply + 1, child.change());
         Ok(-self.search(&child, depth - 1, window.for_opponent(), ply + 1, node)?)
@@ -677,6 +697,7 @@ impl<'a> Worker<'a> {
                 return Ok(window.beta);
             }
             if depth >= NULL_MOVE_REDUCTION && eval >= window.beta {
+                self.moves_played[ply] = None;
                 let child = pos.play_null(&mut self.line);
                 self.accumulators.enter(ply + 1, child.change());
                 let depth = depth - 1 - NULL_MOVE_REDUCTION;
@@ -707,19 +728,22 @@ impl<'a> Worker<'a> {
         let hash_move = entry
             .and_then(|entry| entry.best_move)
             .filter(|&m| pos.is_playable(m));
-        let mut picker = MovePicker::new(hash_move, self.killers[ply].clone());
+        let earlier = self.earlier_moves(ply);
+        let mut picker = MovePicker::new(hash_move, self.killers[ply].clone(), earlier);
         let mut best_move = None;
-        let mut quiets_tried = MoveList::new();
+        let mut tried = MoveList::new();
         let mut index = 0;
-        while let Some((stage, m)) = picker.next(pos, &self.history) {
-            let is_quiet = !pos.is_capture(m) && !m.is_promotion();
+        while let Some((stage, m)) = picker.next(pos, self.history) {
+            let is_quiet = pos.is_quiet(m);
             let is_late_quiet =
                 may_skip_late_quiets && is_quiet && index >= LATE_QUIET_PRUNING_INDEX;
             let is_futile = || {
+                let history = || self.history.quiet(pos, m, earlier);
                 is_quiet
-                    && futility_eval
-                        .zip(futility_margin(depth, index))
-                        .is_some_and(|(eval, margin)| eval + margin <= window.alpha)
+                    && futility_eval.is_some_and(|eval| {
+                        futility_margin(depth, index, history)
+                            .is_some_and(|margin| eval + margin <= window.alpha)
+                    })
                     && !pos.gives_check(m)
             };
             let is_losing =
@@ -738,15 +762,17 @@ impl<'a> Worker<'a> {
                 };
                 self.search_move(pos, m, depth, window, ply, node)?
             } else {
-                let reduction = self.late_move_reduction(pos, m, is_quiet, depth, index, is_pv);
+                let reduction = self.late_move_reduction(pos, m, earlier, depth, index, is_pv);
                 self.search_late_move(pos, m, depth, reduction, window, ply)?
             };
             if score >= window.beta {
                 self.counts.cutoffs += 1;
                 self.diagnostics.fail_highs.record(stage, index, depth);
                 if is_quiet && !m.is_castling() {
-                    self.reward_quiet(pos, m, &quiets_tried, depth, ply);
+                    self.add_killer(m, ply);
                 }
+                self.history
+                    .learn_from_cutoff(pos, earlier, m, &tried, depth);
                 store(self.table, Some(m), score, Bound::Lower);
                 return Ok(window.beta);
             }
@@ -754,9 +780,7 @@ impl<'a> Worker<'a> {
                 window.alpha = score;
                 best_move = Some(m);
             }
-            if is_quiet {
-                quiets_tried.push(m);
-            }
+            tried.push(m);
             index += 1;
         }
 
@@ -804,24 +828,13 @@ impl<'a> Worker<'a> {
         Ok(score)
     }
 
-    fn reward_quiet(
-        &mut self,
-        pos: &Position,
-        m: Move,
-        quiets_tried: &[Move],
-        depth: i32,
-        ply: usize,
-    ) {
+    fn add_killer(&mut self, m: Move, ply: usize) {
         let killers = &mut self.killers[ply];
         if !killers.contains(&m) {
             if killers.is_full() {
                 killers.pop();
             }
             killers.insert(0, m);
-        }
-        self.history.reward(m, pos.moved_piece(m), depth);
-        for &quiet in quiets_tried {
-            self.history.penalize(quiet, pos.moved_piece(quiet), depth);
         }
     }
 
@@ -909,9 +922,9 @@ impl<'a> Worker<'a> {
 
 fn loses_material(pos: &Position, stage: Stage, m: Move, is_quiet: bool, depth: i32) -> bool {
     let threshold = if is_quiet {
-        -129 * depth
+        -122 * depth
     } else {
-        -40 * depth * depth
+        -52 * depth * depth
     };
     matches!(stage, Stage::Killers | Stage::Quiets | Stage::BadCaptures)
         && !pos.see_at_least(m, threshold)

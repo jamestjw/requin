@@ -170,7 +170,7 @@ fn returning_to_one_thread_reproduces_the_first_search() {
     assert_eq!(expected.len(), 6);
     session.run(&["setoption name Threads value 2", "go depth 5"]);
     session.run(&["setoption name Threads value 0", "ucinewgame"]);
-    assert_eq!(session.uci.threads, 1);
+    assert_eq!(session.uci.histories.len(), 1);
     assert_eq!(session.search(&["go depth 5"]), expected);
 }
 
@@ -379,5 +379,43 @@ fn eval_file_changes_clear_the_table_and_failed_loads_do_not() {
         let replies = session.run(&[&format!("setoption name EvalFile value {path}")]);
         assert_eq!(replies, [format!("info string EvalFile {bundled}")]);
         assert_eq!(nodes(&session.run(&OPENING_SEARCH)), first);
+    }
+}
+
+#[test]
+fn move_history_lasts_until_a_new_game_network_or_thread_count() {
+    let mut session = Session::new();
+    let mut search = |commands: &[&str]| {
+        session.uci.finish();
+        session.uci.table.clear();
+        nodes(&session.run(&[commands, &["go depth 6"]].concat()))
+    };
+    let first = search(&[]);
+    assert_ne!(search(&[]), first);
+    assert_ne!(search(&["setoption name Threads value 1"]), first);
+    for reset in [
+        ["ucinewgame"].as_slice(),
+        &["setoption name EvalFile value <empty>"],
+        &[
+            "setoption name Threads value 2",
+            "setoption name Threads value 1",
+        ],
+    ] {
+        assert_eq!(search(reset), first, "{reset:?}");
+    }
+}
+
+#[test]
+fn every_thread_keeps_its_own_move_history() {
+    let mut session = Session::new();
+    for (command, threads) in [
+        ("setoption name Threads value 2", 2),
+        ("go depth 3", 2),
+        ("ucinewgame", 2),
+        ("setoption name EvalFile value <empty>", 2),
+        ("setoption name Threads value 1", 1),
+    ] {
+        session.run(&[command]);
+        assert_eq!(session.uci.histories.len(), threads, "{command}");
     }
 }
