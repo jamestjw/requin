@@ -1,6 +1,7 @@
 use super::*;
 use crate::testing::{after, load};
-use crate::types::Colour;
+use crate::types::{Colour, MoveKind};
+use crate::uci::find_move;
 
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
@@ -11,9 +12,10 @@ fn search(root: &(Position, Line), limits: Limits) -> (Option<Move>, Vec<Info>) 
         table: &TranspositionTable::default(),
         tablebase: &Tablebase::default(),
         signals: &Signals::default(),
-        threads: 1,
     }
-    .best_move(root, limits, &mut |info| infos.push(info.clone()));
+    .best_move(root, limits, &mut [History::default()], &mut |info| {
+        infos.push(info.clone())
+    });
     (best, infos)
 }
 
@@ -32,7 +34,6 @@ fn with_worker<T>(root: &(Position, Line), f: impl FnOnce(&mut Worker) -> T) -> 
         table: &TranspositionTable::new(1).unwrap(),
         tablebase: &Tablebase::default(),
         signals: &Signals::default(),
-        threads: 1,
     };
     let search = Search {
         engine: &engine,
@@ -40,7 +41,12 @@ fn with_worker<T>(root: &(Position, Line), f: impl FnOnce(&mut Worker) -> T) -> 
         start: Instant::now(),
         helpers: Vec::new(),
     };
-    f(&mut Worker::new(&search, root.clone(), None))
+    f(&mut Worker::new(
+        &search,
+        root.clone(),
+        &mut History::default(),
+        None,
+    ))
 }
 
 fn static_eval(fen: &str) -> i32 {
@@ -212,9 +218,9 @@ fn the_reported_line_stops_when_the_game_is_drawn() {
     let fen = "8/8/5K2/3r4/8/8/8/k7 b - - 99 1";
     let root = load(fen);
     for name in ["d5d6", "d5d4"] {
-        let first = crate::uci::find_move(&root.0, name).unwrap();
+        let first = find_move(&root.0, name).unwrap();
         let next = after(fen, name).0;
-        let reply = crate::uci::find_move(&next, "f6g7").unwrap();
+        let reply = find_move(&next, "f6g7").unwrap();
         with_worker(&root, |worker| {
             worker.iteration = 2;
             worker.table.store(next.key(), entry(reply));
@@ -226,7 +232,7 @@ fn the_reported_line_stops_when_the_game_is_drawn() {
 #[test]
 fn the_reported_line_skips_a_cached_move_that_is_not_legal() {
     let root = Position::start();
-    let first = crate::uci::find_move(&root.0, "e2e4").unwrap();
+    let first = find_move(&root.0, "e2e4").unwrap();
     let next = after(crate::position::START_FEN, "e2e4").0;
     with_worker(&root, |worker| {
         worker.iteration = 2;
@@ -307,10 +313,10 @@ fn plays_bishop_and_knight_mate(fen: &str, defender: Colour) {
             table: &tables[pos.side_to_move().index()],
             tablebase: &Tablebase::default(),
             signals: &Signals::default(),
-            threads: 1,
         };
         let root = (pos.clone(), line.clone());
-        let Some(m) = engine.best_move(&root, Limits::depth(7), &mut |_| {}) else {
+        let histories = &mut [History::default()];
+        let Some(m) = engine.best_move(&root, Limits::depth(8), histories, &mut |_| {}) else {
             assert!(pos.in_check(), "stalemate after {ply} plies from {fen}");
             assert_eq!(pos.side_to_move(), defender);
             return;
@@ -383,9 +389,9 @@ fn a_pondering_search_outlives_its_limits_and_stops_inside_the_depth_after_ponde
                 table: &TranspositionTable::default(),
                 tablebase: &Tablebase::default(),
                 signals,
-                threads: 1,
             };
-            engine.best_move(&Position::start(), limits, &mut |info| {
+            let histories = &mut [History::default()];
+            engine.best_move(&Position::start(), limits, histories, &mut |info| {
                 depths.push(info.depth);
                 if depth_at_ponderhit.is_none() && info.elapsed >= Duration::from_millis(200) {
                     depth_at_ponderhit = Some(info.depth);
@@ -407,14 +413,15 @@ fn a_cancelled_search_returns_the_move_of_the_last_completed_depth() {
             ..Signals::default()
         };
         let mut infos = Vec::new();
-        let best = Engine {
+        let mut histories: Vec<History> = (0..threads).map(|_| History::default()).collect();
+        let engine = Engine {
             network: &Network::default(),
             table: &TranspositionTable::default(),
             tablebase: &Tablebase::default(),
             signals: &signals,
-            threads,
-        }
-        .best_move(&Position::start(), Limits::depth(30), &mut |info| {
+        };
+        let limits = Limits::depth(30);
+        let best = engine.best_move(&Position::start(), limits, &mut histories, &mut |info| {
             infos.push(info.clone());
             if info.depth == stop_after {
                 signals.cancel.store(true, Relaxed);
@@ -425,4 +432,98 @@ fn a_cancelled_search_returns_the_move_of_the_last_completed_depth() {
         assert_eq!(depths, expected);
         assert_eq!(best, infos.last().unwrap().pv.first().copied());
     }
+}
+
+#[test]
+fn a_castling_cutoff_earns_history_but_no_killer() {
+    let root = load("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+    let pos = &root.0;
+    let castle = find_move(pos, "e1g1").unwrap();
+    assert_eq!(castle.kind(), MoveKind::Castling);
+    with_worker(&root, |worker| {
+        worker.iteration = 1;
+        let entry = Entry {
+            depth: 1,
+            bound: Bound::Upper,
+            best_move: Some(castle),
+            score: DRAW,
+            eval: None,
+        };
+        worker.table.store(pos.key(), entry);
+        let window = Window::above(-30000);
+        let score = worker.search(pos, 1, window, 1, Node::Principal);
+        assert!(score.is_ok_and(|score| score == window.beta));
+        assert!(worker.killers[1].is_empty());
+        assert!(worker.history.quiet(pos, castle, EarlierMoves::default()) > 0);
+    });
+}
+
+#[test]
+fn a_node_knows_the_last_move_of_each_side() {
+    let root = Position::start();
+    let mut pos = root.0.clone();
+    with_worker(&root, |worker| {
+        let mut played = Vec::new();
+        for (ply, name) in ["e2e4", "e7e5", "g1f3"].into_iter().enumerate() {
+            let m = find_move(&pos, name).unwrap();
+            played.push(PieceTo::new(&pos, m));
+            worker.iteration = 1;
+            if ply == 0 {
+                let _ = worker.search_root_move(m, 1, Window::EVERYTHING, Node::Principal);
+            } else {
+                let _ = worker.search_move(&pos, m, 1, Window::EVERYTHING, ply, Node::Principal);
+            }
+            let earlier = worker.earlier_moves(ply + 1);
+            assert_eq!(earlier.opponent, played.last().copied());
+            assert_eq!(earlier.own, ply.checked_sub(1).map(|i| played[i]));
+            pos = pos.play(m, &mut worker.line);
+        }
+    });
+}
+
+#[test]
+fn history_moves_a_reduction_by_up_to_three_plies() {
+    let root = Position::start();
+    let (pos, earlier) = (&root.0, EarlierMoves::default());
+    let [good, bad, new] = ["g1f3", "a2a3", "h2h3"].map(|name| find_move(pos, name).unwrap());
+    with_worker(&root, |worker| {
+        for _ in 0..20 {
+            worker
+                .history
+                .learn_from_cutoff(pos, earlier, good, &[bad], 20);
+        }
+        let reduction = |m, depth| worker.late_move_reduction(pos, m, earlier, depth, 20, false);
+        let usual = reduction(new, 20);
+        assert!(usual > LATE_MOVE_HISTORY_MAX_PLIES);
+        let history_plies = |m| worker.history.quiet(pos, m, earlier) / LATE_MOVE_HISTORY_PER_PLY;
+        assert_eq!((history_plies(good), history_plies(bad)), (2, -2));
+        assert_eq!(reduction(good, 20), usual - 2);
+        assert_eq!(reduction(bad, 20), usual + 2);
+        assert_eq!(reduction(bad, 3), 2, "at least one ply is left");
+    });
+}
+
+#[test]
+fn a_reply_to_a_null_move_answers_no_earlier_move() {
+    let root = load("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1");
+    let m = PieceTo::new(&root.0, find_move(&root.0, "a1a7").unwrap());
+    with_worker(&root, |worker| {
+        worker.iteration = 1;
+        worker.moves_played[..2].fill(Some(m));
+        let depth = REVERSE_FUTILITY_MAX_DEPTH + 1;
+        let score = worker.search(&root.0, depth, Window::above(0), 1, Node::NullWindow);
+        assert!(score.is_ok_and(|score| score >= 1));
+        let earlier = worker.earlier_moves(2);
+        assert_eq!((earlier.opponent, earlier.own), (None, Some(m)));
+    });
+}
+
+#[test]
+fn a_quiet_move_with_a_good_history_is_harder_to_prune() {
+    let margin = |depth, history| futility_margin(depth, 1, || history);
+    assert_eq!(margin(1, 0), Some(29));
+    assert_eq!(margin(1, 10_000), Some(239));
+    assert_eq!(margin(1, -10_000), Some(-181));
+    assert_eq!(margin(6, 0), Some(494));
+    assert_eq!(margin(7, 0), None);
 }

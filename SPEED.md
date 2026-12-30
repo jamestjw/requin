@@ -5,18 +5,23 @@ Both engines search the same tree, so the nodes per second compare directly.
 
 | Engine | Nodes per second | Instructions per node | Cycles per node |
 | --- | --- | --- | --- |
-| OxRequin `v0.1.34` | 3.3 million | 3506 | 1322 |
-| Requin | 6.6 million | 1657 | 651 |
+| OxRequin `v0.1.35` | 1.6 million | 4793 | 2565 |
+| Requin | 3.2 million | 2341 | 1269 |
 
-Each number is a median of five runs. Each run searched the ten positions in
-`tools/compare.py` to depth 12, which takes 2.16 million nodes. Other programs
-kept about three of the 16 threads of the Ryzen 7 7800X3D busy, so trust the
+Each number is a median of 25 runs. Each run searched the ten positions in
+`tools/compare.py` to depth 12, which takes 1.49 million nodes. Other programs
+kept about half of the 16 threads of the Ryzen 7 7800X3D busy, so trust the
 ratios more than the absolute speeds.
+
+Do not compare these numbers with the numbers of older versions. Since `v0.1.35`,
+the search skips many more moves, and a skipped move does not count as a node.
+Each node therefore does more work, but the search needs fewer nodes for the same
+depth.
 
 To repeat the comparison, run this command with the path of your OxRequin build:
 
 ```sh
-python3 tools/compare.py "OXREQUIN --eval-file networks/oxrequin.nnue" ./target/release/requin
+python3 tools/compare.py --pairs 25 "OXREQUIN --eval-file networks/oxrequin.nnue" ./target/release/requin
 ```
 
 ## Most of the gain came from the port itself
@@ -43,8 +48,8 @@ per node than `v0.1.31`, so the lead of Requin is now smaller.
 
 OxRequin creates new objects on the garbage-collected heap at every node. Requin
 keeps the same data on the stack, where the next node reuses the memory. More of
-its data therefore stays in the L1 cache. OxRequin `v0.1.34` misses that cache
-about 80 times per node, and Requin misses it about 28 times. To count the
+its data therefore stays in the L1 cache. OxRequin `v0.1.35` misses that cache
+about 105 times per node, and Requin misses it about 48 times. To count the
 misses, run either engine under `perf stat -e L1-dcache-load-misses:u`.
 
 ## The default heap size hurts OxRequin on a busy machine

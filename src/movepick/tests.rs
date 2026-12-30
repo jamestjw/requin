@@ -1,4 +1,5 @@
 use super::*;
+use crate::history::PieceTo;
 use crate::testing::load;
 use crate::uci::find_move;
 
@@ -13,11 +14,19 @@ fn sorted(moves: impl IntoIterator<Item = Move>) -> Vec<String> {
 }
 
 fn pick_all(pos: &Position, hash_move: Option<Move>, killers: Killers) -> Vec<Move> {
-    let history = History::default();
-    let mut picker = MovePicker::new(hash_move, killers);
-    std::iter::from_fn(|| picker.next(pos, &history))
+    let picker = MovePicker::new(hash_move, killers, EarlierMoves::default());
+    pick_with(pos, picker, &History::default())
+}
+
+fn pick_with(pos: &Position, mut picker: MovePicker, history: &History) -> Vec<Move> {
+    std::iter::from_fn(|| picker.next(pos, history))
         .map(|(_, m)| m)
         .collect()
+}
+
+fn pick_after(pos: &Position, earlier: EarlierMoves, history: &History) -> Vec<String> {
+    let picker = MovePicker::new(None, Killers::default(), earlier);
+    names(pick_with(pos, picker, history))
 }
 
 #[test]
@@ -90,4 +99,85 @@ fn losing_captures_wait_until_after_the_quiet_moves() {
     let (pos, _) = load("3r2k1/8/8/3p4/8/8/8/3Q2K1 w - - 0 1");
     let picked = names(pick_all(&pos, None, Killers::default()));
     assert_eq!(picked.last().map(String::as_str), Some("d1d5"));
+}
+
+#[test]
+fn quiet_moves_that_did_well_come_first_and_those_that_failed_come_last() {
+    let (pos, _) = Position::start();
+    let [good, bad] = ["a2a3", "e2e4"].map(|name| find_move(&pos, name).unwrap());
+    let earlier = EarlierMoves::default();
+    let mut history = History::default();
+    history.learn_from_cutoff(&pos, earlier, good, &[bad], 4);
+    let picked = pick_after(&pos, earlier, &history);
+    assert_eq!(picked.first().unwrap(), "a2a3");
+    assert_eq!(picked.last().unwrap(), "e2e4");
+}
+
+#[test]
+fn a_good_reply_or_follow_up_is_preferred_only_after_the_same_earlier_move() {
+    let (start, _) = Position::start();
+    let (black, _) = load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1");
+    let move_to = |pos, name| Some(PieceTo::new(pos, find_move(pos, name).unwrap()));
+    let after_opponent = |name| EarlierMoves {
+        opponent: move_to(&black, name),
+        own: None,
+    };
+    let after_own = |name| EarlierMoves {
+        opponent: None,
+        own: move_to(&start, name),
+    };
+    for [once, other] in [
+        ["e7e5", "c7c5"].map(after_opponent),
+        ["e2e4", "b1c3"].map(after_own),
+    ] {
+        let [knight, pawn] = ["g1f3", "c2c3"].map(|name| find_move(&start, name).unwrap());
+        let mut history = History::default();
+        history.learn_from_cutoff(&start, once, knight, &[], 4);
+        history.learn_from_cutoff(&start, other, pawn, &[], 4);
+        assert_eq!(pick_after(&start, once, &history)[0], "g1f3");
+        assert_eq!(pick_after(&start, other, &history)[0], "c2c3");
+    }
+}
+
+#[test]
+fn captures_of_equal_victims_are_ordered_by_how_well_they_did() {
+    let (pos, _) = load("4k3/8/8/2p1p3/1P3P2/8/8/4K3 w - - 0 1");
+    let earlier = EarlierMoves::default();
+    let captures = ["b4c5", "f4e5"].map(|name| find_move(&pos, name).unwrap());
+    for [good, bad] in [captures, [captures[1], captures[0]]] {
+        let mut history = History::default();
+        history.learn_from_cutoff(&pos, earlier, good, &[bad], 8);
+        let picked = pick_after(&pos, earlier, &history);
+        assert_eq!(picked[..2], names([good, bad]));
+    }
+}
+
+#[test]
+fn a_cutoff_by_a_capture_does_not_count_against_quiet_moves() {
+    let (pos, _) = load("4k3/8/8/2p1p3/1P3P2/8/8/4K3 w - - 0 1");
+    let [good, bad, quiet] = ["b4c5", "f4e5", "e1e2"].map(|name| find_move(&pos, name).unwrap());
+    let earlier = EarlierMoves::default();
+    let mut history = History::default();
+    history.learn_from_cutoff(&pos, earlier, good, &[bad, quiet], 8);
+    assert_eq!(history.quiet(&pos, quiet, earlier), 0);
+    assert!(history.capture(&pos, bad) < 0);
+    history.learn_from_cutoff(&pos, earlier, quiet, &[good], 8);
+    assert!(history.quiet(&pos, quiet, earlier) > 0);
+    assert!(history.capture(&pos, good) < 0);
+}
+
+#[test]
+fn losing_captures_are_ranked_again_after_the_quiet_moves() {
+    let (pos, _) = load("6k1/4p1p1/3p1p2/8/8/3Q1Q2/8/6K1 w - - 0 1");
+    let captures = ["d3d6", "f3f6"].map(|name| find_move(&pos, name).unwrap());
+    let earlier = EarlierMoves::default();
+    for [good, bad] in [captures, [captures[1], captures[0]]] {
+        let mut history = History::default();
+        let mut picker = MovePicker::new(None, Killers::default(), earlier);
+        let (stage, _) = picker.next(&pos, &history).unwrap();
+        assert_eq!(stage, Stage::Quiets);
+        history.learn_from_cutoff(&pos, earlier, good, &[bad], 8);
+        let picked = names(pick_with(&pos, picker, &history));
+        assert_eq!(picked[picked.len() - 2..], names([good, bad]));
+    }
 }

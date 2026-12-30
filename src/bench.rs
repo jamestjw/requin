@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::history::History;
 use crate::movepick::Stage;
 use crate::nnue::Network;
 use crate::position::Position;
@@ -187,13 +188,15 @@ fn run_case(network: &Network, case: &Case) -> (Info, Duration) {
         table: &TranspositionTable::default(),
         tablebase: &Tablebase::default(),
         signals: &Signals::default(),
-        threads: 1,
     };
     let mut last_info = None;
     let best_move = engine
-        .best_move(&root, Limits::depth(case.depth), &mut |info| {
-            last_info = Some(info.clone())
-        })
+        .best_move(
+            &root,
+            Limits::depth(case.depth),
+            &mut [History::default()],
+            &mut |info| last_info = Some(info.clone()),
+        )
         .expect("benchmark positions have a legal move");
     let elapsed = start.elapsed();
     let info = last_info.expect("depth one always finishes");
