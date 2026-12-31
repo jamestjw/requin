@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::correction::Corrections;
 use crate::history::History;
 use crate::movepick::Stage;
 use crate::nnue::Network;
@@ -186,6 +187,7 @@ fn run_case(network: &Network, case: &Case) -> (Info, Duration) {
     let engine = Engine {
         network,
         table: &TranspositionTable::default(),
+        corrections: &Corrections::default(),
         tablebase: &Tablebase::default(),
         signals: &Signals::default(),
     };

@@ -49,7 +49,8 @@ fn assert_same_as_loaded(pos: &Position) {
             (pins.blockers, pins.pinners)
         });
         let checks = PieceType::ALL.map(|kind| pos.check_squares().of(kind));
-        (pos.key, pos.key(), pos.checkers, pins, checks)
+        let keys = (pos.key, pos.key(), pos.pawn_key, pos.non_pawn_keys);
+        (keys, pos.checkers, pins, checks)
     };
     assert_eq!(state(pos), state(&loaded), "{fen}");
     assert_eq!(pos.board, loaded.board, "{fen}");

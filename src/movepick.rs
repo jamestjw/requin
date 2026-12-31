@@ -55,6 +55,10 @@ impl RankedMove {
         Move::from_bits(self.0 as u16)
     }
 
+    fn score(self) -> i32 {
+        ((self.0 >> 32) as u32 ^ (1 << 31)) as i32
+    }
+
     fn tiebreak(self) -> usize {
         (self.0 >> 16) as u16 as usize
     }
@@ -117,6 +121,12 @@ pub fn wins_a_pawn(pos: &Position, capture: Move) -> bool {
     }
 }
 
+pub struct Picked {
+    pub stage: Stage,
+    pub m: Move,
+    pub history: i32,
+}
+
 pub struct MovePicker {
     stage: Stage,
     hash_move: Option<Move>,
@@ -140,12 +150,26 @@ impl MovePicker {
         picker
     }
 
-    pub fn next(&mut self, pos: &Position, history: &History) -> Option<(Stage, Move)> {
+    pub fn next(
+        &mut self,
+        pos: &Position,
+        history: &History,
+        is_futile: impl Fn(Move, i32) -> bool,
+    ) -> Option<Picked> {
         loop {
             while let Some(ranked) = self.current.0.pop() {
                 let m = ranked.unpack()?;
                 if self.stage != Stage::GoodCaptures || is_good_capture(pos, m) {
-                    return Some((self.stage, m));
+                    let history = match self.stage {
+                        Stage::Killers => history.quiet(pos, m, self.earlier),
+                        Stage::Quiets => ranked.score(),
+                        _ => 0,
+                    };
+                    return Some(Picked {
+                        stage: self.stage,
+                        m,
+                        history,
+                    });
                 }
                 self.bad_captures.push(ranked);
             }
@@ -157,11 +181,11 @@ impl MovePicker {
                 Stage::Quiets => Stage::BadCaptures,
                 Stage::Evasions | Stage::BadCaptures => return None,
             };
-            self.fill(pos, history);
+            self.fill(pos, history, &is_futile);
         }
     }
 
-    fn fill(&mut self, pos: &Position, history: &History) {
+    fn fill(&mut self, pos: &Position, history: &History, is_futile: impl Fn(Move, i32) -> bool) {
         let is_hash = |m| self.hash_move == Some(m);
         let quiet_score = |m| history.quiet(pos, m, self.earlier);
         let capture_score =
@@ -195,7 +219,10 @@ impl MovePicker {
             Stage::Quiets => {
                 let moves = movegen::generate(pos, Wanted::Quiets);
                 self.current.fill(&moves, |m| {
-                    (!is_hash(m) && !self.killers.contains(&m)).then(|| quiet_score(m))
+                    let is_new = !is_hash(m) && !self.killers.contains(&m);
+                    is_new
+                        .then(|| quiet_score(m))
+                        .filter(|&history| !is_futile(m, history))
                 });
             }
             Stage::BadCaptures => {

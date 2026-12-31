@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
+use crate::correction::Corrections;
 use crate::history::History;
 use crate::movegen;
 use crate::nnue::Network;
@@ -40,6 +41,7 @@ pub struct Uci {
     overhead: i64,
     hash_megabytes: usize,
     histories: Vec<History>,
+    corrections: Arc<Corrections>,
     table: Arc<TranspositionTable>,
     network: Arc<Network>,
     tablebase: Arc<Tablebase>,
@@ -84,6 +86,7 @@ impl Uci {
             overhead: DEFAULT_OVERHEAD,
             hash_megabytes: tt::DEFAULT_MEGABYTES,
             histories: fresh_histories(1),
+            corrections: Arc::default(),
             table: Arc::default(),
             network: Arc::new(startup.network),
             tablebase: Arc::new(
@@ -120,7 +123,7 @@ impl Uci {
             "ucinewgame" => {
                 self.finish();
                 self.table.clear();
-                self.histories.fill_with(History::default);
+                self.forget_searches(self.histories.len());
                 self.game = Position::start();
             }
             "position" => {
@@ -213,7 +216,7 @@ impl Uci {
             ("threads", Some(n)) => {
                 let threads = n.clamp(1, max_threads() as i64) as usize;
                 if threads != self.histories.len() {
-                    self.histories = fresh_histories(threads);
+                    self.forget_searches(threads);
                 }
             }
             ("hash", Some(n)) => self.set_hash(n.clamp(1, tt::MAX_MEGABYTES as i64) as usize),
@@ -221,11 +224,16 @@ impl Uci {
         }
     }
 
+    fn forget_searches(&mut self, threads: usize) {
+        self.histories = fresh_histories(threads);
+        self.corrections = Arc::default();
+    }
+
     fn set_network(&mut self, path: Option<&str>) {
         match path.map_or_else(|| Ok(Network::default()), Network::load) {
             Ok(network) => {
                 self.table.clear();
-                self.histories.fill_with(History::default);
+                self.forget_searches(self.histories.len());
                 self.network = Arc::new(network);
                 let fingerprint = self.network.fingerprint();
                 self.send(format!("info string EvalFile {fingerprint}"));
@@ -265,7 +273,7 @@ impl Uci {
         });
         let (send, game) = (self.send.clone(), self.game.clone());
         let (network, table) = (self.network.clone(), self.table.clone());
-        let tablebase = self.tablebase.clone();
+        let (corrections, tablebase) = (self.corrections.clone(), self.tablebase.clone());
         let mut histories = std::mem::take(&mut self.histories);
         let search_signals = signals.clone();
         let (sender, gate_opened) = channel();
@@ -274,6 +282,7 @@ impl Uci {
             let engine = Engine {
                 network: &network,
                 table: &table,
+                corrections: &corrections,
                 tablebase: &tablebase,
                 signals: &search_signals,
             };

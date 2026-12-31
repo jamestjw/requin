@@ -16,6 +16,7 @@ fn search_with(
     let best = Engine {
         network: &Network::default(),
         table: &TranspositionTable::default(),
+        corrections: &Corrections::default(),
         tablebase,
         signals: &Signals::default(),
     }
@@ -42,6 +43,7 @@ fn with_worker<T>(root: &(Position, Line), f: impl FnOnce(&mut Worker) -> T) -> 
     let engine = Engine {
         network: &Network::default(),
         table: &TranspositionTable::new(1).unwrap(),
+        corrections: &Corrections::default(),
         tablebase: &Tablebase::default(),
         signals: &Signals::default(),
     };
@@ -333,6 +335,7 @@ fn plays_bishop_and_knight_mate(fen: &str, defender: Colour) {
         let engine = Engine {
             network: &Network::default(),
             table: &tables[pos.side_to_move().index()],
+            corrections: &Corrections::default(),
             tablebase: &Tablebase::default(),
             signals: &Signals::default(),
         };
@@ -409,6 +412,7 @@ fn a_pondering_search_outlives_its_limits_and_stops_inside_the_depth_after_ponde
             let engine = Engine {
                 network: &Network::default(),
                 table: &TranspositionTable::default(),
+                corrections: &Corrections::default(),
                 tablebase: &Tablebase::default(),
                 signals,
             };
@@ -439,6 +443,7 @@ fn a_cancelled_search_returns_the_move_of_the_last_completed_depth() {
         let engine = Engine {
             network: &Network::default(),
             table: &TranspositionTable::default(),
+            corrections: &Corrections::default(),
             tablebase: &Tablebase::default(),
             signals: &signals,
         };
@@ -514,7 +519,10 @@ fn history_moves_a_reduction_by_up_to_three_plies() {
                 .history
                 .learn_from_cutoff(pos, earlier, good, &[bad], 20);
         }
-        let reduction = |m, depth| worker.late_move_reduction(pos, m, earlier, depth, 20, false);
+        let reduction = |m, depth| {
+            let history = worker.history.quiet(pos, m, earlier);
+            late_move_reduction(pos, m, history, depth, 20, false)
+        };
         let usual = reduction(new, 20);
         assert!(usual > LATE_MOVE_HISTORY_MAX_PLIES);
         let history_plies = |m| worker.history.quiet(pos, m, earlier) / LATE_MOVE_HISTORY_PER_PLY;
@@ -542,12 +550,85 @@ fn a_reply_to_a_null_move_answers_no_earlier_move() {
 
 #[test]
 fn a_quiet_move_with_a_good_history_is_harder_to_prune() {
-    let margin = |depth, history| futility_margin(depth, 1, || history);
+    let margin = |depth, history| Some(futility_margin(depth, 1)? + futility_bonus(history));
     assert_eq!(margin(1, 0), Some(29));
     assert_eq!(margin(1, 10_000), Some(239));
     assert_eq!(margin(1, -10_000), Some(-181));
     assert_eq!(margin(6, 0), Some(494));
     assert_eq!(margin(7, 0), None);
+}
+
+fn teach(worker: &Worker, pos: &Position, eval: i32, correction: i32) {
+    let score = eval + 4 * correction;
+    worker.corrections.learn(pos, 15, eval, score, Bound::Exact);
+    assert_eq!(worker.corrections.correct(pos, eval), eval + correction);
+}
+
+#[test]
+fn corrections_decide_what_to_prune_but_stay_out_of_the_table() {
+    let root = Position::start();
+    let pos = &root.0;
+    let eval = static_eval(crate::position::START_FEN);
+    let beta = eval + 16 - REVERSE_FUTILITY_MARGIN;
+    let search = |correction: i32| {
+        with_worker(&root, |worker| {
+            worker.iteration = 1;
+            teach(worker, pos, eval, correction);
+            let window = Window::above(beta - 1);
+            let Ok(score) = worker.search(pos, 1, window, 1, Node::NullWindow) else {
+                panic!("depth one never stops");
+            };
+            let is_pruned = worker.counts.nodes() == 1;
+            let _ = worker.search(pos, 1, Window::EVERYTHING, 1, Node::Principal);
+            let stored = worker.table.probe(pos.key()).and_then(|entry| entry.eval);
+            assert_eq!(stored, Some(eval));
+            is_pruned && score == beta
+        })
+    };
+    assert!(search(16));
+    assert!(!search(15));
+}
+
+#[test]
+fn quiescence_stands_pat_on_the_corrected_score() {
+    let fen = "4k3/pppp4/8/8/8/8/PPPP4/4K3 w - - 0 1";
+    let (root, eval) = (load(fen), static_eval(fen));
+    for correction in [-100, 0, 100] {
+        with_worker(&root, |worker| {
+            teach(worker, &root.0, eval, correction);
+            let window = Window::EVERYTHING;
+            let score = worker.quiescence(&root.0, window, 1, QUIESCENCE_CHECKS, None);
+            assert!(score.is_ok_and(|score| score == eval + correction));
+        });
+    }
+}
+
+#[test]
+fn only_quiet_results_teach_a_correction() {
+    for (fen, best, learns) in [
+        ("4k3/8/8/3q4/4P3/8/PPPP4/4K3 w - - 0 1", "e4d5", false),
+        ("8/P6k/8/8/8/8/PPPP4/K7 w - - 0 1", "a7a8q", false),
+        ("4k3/8/8/8/4P3/8/PPPP4/4K3 w - - 0 1", "e4e5", true),
+    ] {
+        let root = load(fen);
+        let pos = &root.0;
+        with_worker(&root, |worker| {
+            worker.iteration = 1;
+            let entry = Entry {
+                depth: 0,
+                bound: Bound::Upper,
+                best_move: find_move(pos, best),
+                score: DRAW,
+                eval: Some(-1000),
+            };
+            worker.table.store(pos.key(), entry);
+            let score = worker.search(pos, 1, Window::above(0), 1, Node::Principal);
+            assert!(score.is_ok_and(|score| score == 1));
+            let stored = worker.table.probe(pos.key()).unwrap();
+            assert_eq!(stored.best_move, entry.best_move, "{fen}");
+            assert_eq!(worker.corrections.correct(pos, 0) > 0, learns, "{fen}");
+        });
+    }
 }
 
 #[test]
