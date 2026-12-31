@@ -2,6 +2,7 @@ pub mod attacks;
 pub mod bench;
 pub mod bitboard;
 pub mod correction;
+#[cfg(feature = "bundled")]
 pub mod endgame;
 pub mod history;
 pub mod movegen;

@@ -7,6 +7,18 @@ rust-version = "1.95"
 license = "GPL-3.0-only"
 description = "UCI chess engine with NNUE evaluation, ported from OxRequin"
 
+[features]
+default = ["bundled"]
+bundled = []
+
+[[bin]]
+name = "requin"
+required-features = ["bundled"]
+
+[[test]]
+name = "process"
+required-features = ["bundled"]
+
 [dependencies]
 arrayvec = "0.7"
 blake2 = "0.10"

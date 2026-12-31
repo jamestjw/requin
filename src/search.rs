@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use crate::correction::Corrections;
-use crate::endgame;
 use crate::history::{EarlierMoves, History, PieceTo};
 use crate::movegen::{self, MoveList, Wanted};
 use crate::movepick::{self, Killers, MovePicker, Picked, Ranked, Stage};
@@ -602,8 +601,11 @@ impl<'a> Worker<'a> {
     }
 
     fn evaluate(&mut self, ply: usize, pos: &Position) -> i32 {
-        endgame::bishop_knight_mate_score(pos)
-            .unwrap_or_else(|| self.accumulators.evaluate(ply, pos))
+        #[cfg(feature = "bundled")]
+        if let Some(score) = crate::endgame::bishop_knight_mate_score(pos) {
+            return score;
+        }
+        self.accumulators.evaluate(ply, pos)
     }
 
     fn tick(&mut self, ply: usize) -> Result<(), Stopped> {
@@ -1016,5 +1018,5 @@ fn tablebase_score(pos: &Position, ply: usize, wdl: Wdl) -> i32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled"))]
 mod tests;

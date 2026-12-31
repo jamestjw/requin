@@ -4,8 +4,6 @@ use blake2::{Blake2b, Digest};
 use crate::position::{Change, MAX_PIECES, Placed, Position};
 use crate::types::{Colour, MAX_PLY, Piece, PieceType, Square, TB_WIN_IN_MAX_PLY};
 
-const DEFAULT_NETWORK: &[u8] = include_bytes!("../networks/oxrequin.nnue");
-
 const INPUTS: usize = 768;
 const HEADER_BYTES: usize = 28;
 const OUTPUT_SCALE: i32 = 4096;
@@ -60,8 +58,10 @@ fn to_rows(inputs: &[i16], width: usize) -> Box<[Lane]> {
     to_lanes(&rows)
 }
 
+#[cfg(feature = "bundled")]
 impl Default for Network {
     fn default() -> Self {
+        const DEFAULT_NETWORK: &[u8] = include_bytes!("../networks/oxrequin.nnue");
         Network::decode(DEFAULT_NETWORK).expect("the bundled network is valid")
     }
 }

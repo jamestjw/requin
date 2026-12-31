@@ -45,7 +45,9 @@ pub struct Uci {
     table: Arc<TranspositionTable>,
     network: Arc<Network>,
     tablebase: Arc<Tablebase>,
+    #[cfg(feature = "bundled")]
     default_network: String,
+    #[cfg(feature = "bundled")]
     default_tablebase: String,
     running: Option<Running>,
 }
@@ -79,6 +81,7 @@ impl Uci {
         startup: Startup,
         send: impl Fn(String) + std::marker::Send + Sync + 'static,
     ) -> Uci {
+        #[cfg(feature = "bundled")]
         let path_or_none = |path: &Option<String>| path.clone().unwrap_or(NO_PATH.to_string());
         Uci {
             send: Arc::new(send),
@@ -89,13 +92,17 @@ impl Uci {
             corrections: Arc::default(),
             table: Arc::default(),
             network: Arc::new(startup.network),
-            tablebase: Arc::new(
+            tablebase: Arc::new(if cfg!(feature = "bundled") {
                 startup
                     .tablebase_path
                     .as_deref()
-                    .map_or_else(Tablebase::default, Tablebase::load),
-            ),
+                    .map_or_else(Tablebase::default, Tablebase::load)
+            } else {
+                Tablebase::default()
+            }),
+            #[cfg(feature = "bundled")]
             default_network: path_or_none(&startup.network_path),
+            #[cfg(feature = "bundled")]
             default_tablebase: path_or_none(&startup.tablebase_path),
             running: None,
         }
@@ -189,14 +196,17 @@ impl Uci {
             "option name Hash type spin default {hash} min 1 max {max_hash}"
         ));
         self.send("option name Ponder type check default false");
-        self.send(format!(
-            "option name EvalFile type string default {}",
-            self.default_network
-        ));
-        self.send(format!(
-            "option name SyzygyPath type string default {}",
-            self.default_tablebase
-        ));
+        #[cfg(feature = "bundled")]
+        {
+            self.send(format!(
+                "option name EvalFile type string default {}",
+                self.default_network
+            ));
+            self.send(format!(
+                "option name SyzygyPath type string default {}",
+                self.default_tablebase
+            ));
+        }
         self.send("uciok");
     }
 
@@ -206,8 +216,9 @@ impl Uci {
         let name = name[1.min(name.len())..].join(" ").to_ascii_lowercase();
         let number = value.get(1).and_then(|n| n.parse::<i64>().ok());
         match (name.as_str(), number) {
+            #[cfg(feature = "bundled")]
             ("evalfile", _) => self.set_network(parse_path(line)),
-            ("syzygypath", _) => {
+            ("syzygypath", _) if cfg!(feature = "bundled") => {
                 self.tablebase =
                     Arc::new(parse_path(line).map_or_else(Tablebase::default, Tablebase::load));
                 self.send(format!("info string {}", self.tablebase.status()));
@@ -229,6 +240,7 @@ impl Uci {
         self.corrections = Arc::default();
     }
 
+    #[cfg(feature = "bundled")]
     fn set_network(&mut self, path: Option<&str>) {
         match path.map_or_else(|| Ok(Network::default()), Network::load) {
             Ok(network) => {
@@ -391,5 +403,5 @@ fn format_info(info: &Info) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled"))]
 mod tests;
