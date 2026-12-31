@@ -1,22 +1,24 @@
 # Why Requin is faster than OxRequin
 
-Requin searches about twice as many nodes per second as OxRequin on one thread.
+Requin searches almost twice as many nodes per second as OxRequin on one thread.
 Both engines search the same tree, so the nodes per second compare directly.
 
 | Engine | Nodes per second | Instructions per node | Cycles per node |
 | --- | --- | --- | --- |
-| OxRequin `v0.1.35` | 1.6 million | 4793 | 2565 |
-| Requin | 3.2 million | 2341 | 1269 |
+| OxRequin `v0.1.36` | 1.6 million | 6937 | 2684 |
+| Requin | 3.0 million | 3331 | 1387 |
 
 Each number is a median of 25 runs. Each run searched the ten positions in
-`tools/compare.py` to depth 12, which takes 1.49 million nodes. Other programs
-kept about half of the 16 threads of the Ryzen 7 7800X3D busy, so trust the
+`tools/compare.py` to depth 12, which takes 1.58 million nodes. Other programs
+kept about 12 of the 16 threads of the Ryzen 7 7800X3D busy, so trust the
 ratios more than the absolute speeds.
 
-Do not compare these numbers with the numbers of older versions. Since `v0.1.35`,
-the search skips many more moves, and a skipped move does not count as a node.
-Each node therefore does more work, but the search needs fewer nodes for the same
-depth.
+Do not compare these numbers with the numbers of older versions, because each node
+now does more work:
+
+- Since `v0.1.35`, the search skips many more moves, and a skipped move does not
+  count as a node. The search needs fewer nodes for the same depth.
+- Since `v0.1.36`, the network has 512 hidden units for each side instead of 128.
 
 To repeat the comparison, run this command with the path of your OxRequin build:
 
@@ -48,8 +50,8 @@ per node than `v0.1.31`, so the lead of Requin is now smaller.
 
 OxRequin creates new objects on the garbage-collected heap at every node. Requin
 keeps the same data on the stack, where the next node reuses the memory. More of
-its data therefore stays in the L1 cache. OxRequin `v0.1.35` misses that cache
-about 105 times per node, and Requin misses it about 48 times. To count the
+its data therefore stays in the L1 cache. OxRequin `v0.1.36` misses that cache
+about 199 times per node, and Requin misses it about 119 times. To count the
 misses, run either engine under `perf stat -e L1-dcache-load-misses:u`.
 
 ## The default heap size hurts OxRequin on a busy machine

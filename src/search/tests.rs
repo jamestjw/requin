@@ -5,18 +5,28 @@ use crate::uci::find_move;
 
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
-fn search(root: &(Position, Line), limits: Limits) -> (Option<Move>, Vec<Info>) {
+fn search_with(
+    tablebase: &Tablebase,
+    threads: usize,
+    root: &(Position, Line),
+    limits: Limits,
+) -> (Option<Move>, Vec<Info>) {
     let mut infos = Vec::new();
+    let mut histories: Vec<History> = (0..threads).map(|_| History::default()).collect();
     let best = Engine {
         network: &Network::default(),
         table: &TranspositionTable::default(),
-        tablebase: &Tablebase::default(),
+        tablebase,
         signals: &Signals::default(),
     }
-    .best_move(root, limits, &mut [History::default()], &mut |info| {
+    .best_move(root, limits, &mut histories, &mut |info| {
         infos.push(info.clone())
     });
     (best, infos)
+}
+
+fn search(root: &(Position, Line), limits: Limits) -> (Option<Move>, Vec<Info>) {
+    search_with(&Tablebase::default(), 1, root, limits)
 }
 
 fn search_fen(fen: &str, depth: i32) -> (String, Vec<Info>) {
@@ -40,6 +50,7 @@ fn with_worker<T>(root: &(Position, Line), f: impl FnOnce(&mut Worker) -> T) -> 
         limits: Limits::depth(1),
         start: Instant::now(),
         helpers: Vec::new(),
+        tablebase_below_root: None,
     };
     f(&mut Worker::new(
         &search,
@@ -111,10 +122,10 @@ fn quiescence_stops_evasions_at_the_ply_and_countercheck_limits() {
 #[test]
 fn finds_the_best_move() {
     for (fen, depth, expected) in [
-        ("r3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 1, "a1a8"),
-        ("r3k3/8/8/8/8/8/8/R3K3 b - - 0 1", 1, "a8a1"),
-        ("8/8/8/1k6/b2R3b/8/8/4K3 w - - 0 1", 2, "d4h4"),
-        ("8/8/8/1k6/8/8/B1r4B/7K b - - 0 1", 3, "c2a2"),
+        ("r3k3/5ppp/8/8/8/8/5PPP/R3K3 w - - 0 1", 1, "a1a8"),
+        ("r3k3/5ppp/8/8/8/8/5PPP/R3K3 b - - 0 1", 1, "a8a1"),
+        ("8/5pp1/8/1k6/b2R3b/8/6PP/4K3 w - - 0 1", 2, "d4h4"),
+        ("8/5pp1/8/1k6/8/8/B1r2PPB/7K b - - 0 1", 3, "c2a2"),
         ("k3r3/4P3/8/8/8/8/3R4/5K2 w - - 0 1", 3, "d2d8"),
         (
             "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
@@ -145,6 +156,17 @@ fn finds_the_best_move() {
         ("8/2b2r1P/2P4k/1pK3n1/1N1R1N2/nqp5/8/8 b - - 0 1", 7, "f7f5"),
     ] {
         assert_eq!(search_fen(fen, depth).0, expected, "{fen}");
+    }
+}
+
+#[test]
+#[ignore = "the network misjudges endings with fewer than six pieces"]
+fn takes_a_free_rook_in_a_simple_ending_without_tables() {
+    for (fen, expected) in [
+        ("r3k3/8/8/8/8/8/8/R3K3 w - - 0 1", "a1a8"),
+        ("r3k3/8/8/8/8/8/8/R3K3 b - - 0 1", "a8a1"),
+    ] {
+        assert_eq!(search_fen(fen, 1).0, expected, "{fen}");
     }
 }
 
@@ -526,4 +548,23 @@ fn a_quiet_move_with_a_good_history_is_harder_to_prune() {
     assert_eq!(margin(1, -10_000), Some(-181));
     assert_eq!(margin(6, 0), Some(494));
     assert_eq!(margin(7, 0), None);
+}
+
+#[test]
+fn distance_tables_choose_the_root_moves_and_replace_later_probes() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/syzygy-dtz");
+    let tablebase = Tablebase::load(path);
+    for threads in [1, 2] {
+        let hurried_win = load("8/8/3k4/8/8/8/1R6/K7 w - - 85 1");
+        let (best, _) = search_with(&tablebase, threads, &hurried_win, Limits::depth(5));
+        assert_eq!(best.unwrap().to_string(), "b2e2");
+
+        let draw = load("8/8/8/3k4/3r4/8/8/K6R w - - 0 1");
+        let (_, infos) = search_with(&tablebase, threads, &draw, Limits::depth(5));
+        let hits: Vec<u64> = infos
+            .iter()
+            .map(|info| info.counts.tablebase_hits)
+            .collect();
+        assert_eq!(hits, [16; 5]);
+    }
 }

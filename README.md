@@ -4,7 +4,7 @@ Requin is a chess engine written in Rust. It is a port of
 [OxRequin](https://github.com/jamestjw/oxrequin), an engine written in OxCaml.
 Requin evaluates positions with a neural network (NNUE). Only the mate with
 bishop and knight against a lone king uses a formula instead. Requin searches the
-same tree as OxRequin `v0.1.35`, node for node, and it searches
+same tree as OxRequin `v0.1.36`, node for node, and it searches
 [about twice as many nodes per second](SPEED.md).
 
 ## Build and run
@@ -24,6 +24,14 @@ supports the Universal Chess Interface (UCI). The program contains its network,
 so it needs no other files. The [UCI reference](UCI.md) lists the options and the
 `go` arguments.
 
+### Use tables for simple endings
+
+The network learned from positions with six pieces or more, and it misjudges many
+simpler endings. In a test at 20 ms per move, Requin mated with a king and a rook
+against a king in 2 of 40 games. With Syzygy tables, it mated in all 40. The Docker
+image contains the tables. For a local build, download them and set
+[`SyzygyPath`](UCI.md#syzygy-tables).
+
 ### Build for an older CPU
 
 The default build needs a CPU with AVX2 and BMI2, because `.cargo/config.toml`
@@ -37,7 +45,9 @@ At run time, that build still uses AVX2 for the network if the CPU has it.
 
 ## Docker
 
-The image `ghcr.io/jamestjw/requin` runs on amd64 and arm64.
+The image `ghcr.io/jamestjw/requin` runs on amd64 and arm64. Its Syzygy tables
+give the result of every ending with up to five pieces. For 40 of these endings,
+they also give the distance to the next capture or pawn move.
 
 ## Check a change
 
@@ -76,4 +86,6 @@ Requin is licensed under [GPL-3.0-only](LICENSE). Its search and its move
 generator come from [Stockfish](https://github.com/official-stockfish/Stockfish)
 through OxRequin. Stockfish is copyright 2004 to 2024 the Stockfish developers.
 Requin reads Syzygy tables with
-[shakmaty-syzygy](https://crates.io/crates/shakmaty-syzygy).
+[shakmaty-syzygy](https://crates.io/crates/shakmaty-syzygy). The network contains
+information from Stockfish's training data, under the terms in
+[its notice](networks/NOTICE.md).

@@ -48,11 +48,23 @@ does. `ucinewgame` clears both.
 ### Syzygy tables
 
 Separate the directories in `SyzygyPath` with `:`, or with `;` on Windows. The
-engine reads only the win, draw, and loss tables, which are the `.rtbw` files.
-It replies with the largest number of pieces that the tables cover. It skips
-damaged files and reports how many it skipped.
+engine reads two kinds of tables:
 
-The search looks up a position only if all of these conditions are true:
+- `.rtbw` files say whether a position is a win, a draw, or a loss.
+- `.rtbz` files give the distance to the next capture or pawn move.
+
+The engine replies with the largest number of pieces that the `.rtbw` files cover.
+It skips damaged files and reports how many it skipped.
+
+Before a search, the engine looks up every legal move. If the tables contain all of
+these moves and neither side can castle, it searches only the moves that keep the
+best result. All safe wins count as equal until a position repeats or the fifty-move
+limit is close. After that, the engine searches only the moves that reach a capture,
+a pawn move, or mate soonest. Below such a root, it does not use the tables, so it
+can tell a short mate from a long one.
+
+In every other search, the engine looks up a position below the root only if all of
+these conditions are true:
 
 - The tables cover its number of pieces.
 - Its halfmove clock is zero.
