@@ -42,9 +42,9 @@ impl Session {
         self.replies()
     }
 
-    fn wait_for_move(&mut self) -> Vec<String> {
+    fn send_and_wait_for_move(&mut self, commands: &[&str]) -> Vec<String> {
         let start = Instant::now();
-        let mut replies = Vec::new();
+        let mut replies = self.send(commands);
         while moves(&replies) == 0 {
             assert!(start.elapsed() < Duration::from_secs(10), "{replies:?}");
             std::thread::sleep(Duration::from_millis(1));
@@ -261,8 +261,8 @@ fn a_pondering_search_ignores_its_limits_until_ponderhit() {
         session.send(&[position, go]);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(moves(&session.replies()), 0, "{go}");
-        session.send(&["ponderhit"]);
-        assert_eq!(moves(&session.wait_for_move()), 1, "{go}");
+        let replies = session.send_and_wait_for_move(&["ponderhit"]);
+        assert_eq!(moves(&replies), 1, "{go}");
         let replies = session.send(&["ponderhit", "stop", "ponderhit"]);
         assert_eq!(moves(&replies), 0, "{go}");
     }

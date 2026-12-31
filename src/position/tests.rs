@@ -1,6 +1,6 @@
 use super::*;
 use crate::movegen;
-use crate::testing::{Random, SPECIAL_POSITIONS, load};
+use crate::testing::{Random, SPECIAL_POSITIONS, after, load};
 use crate::uci::find_move;
 
 fn fen(pos: &Position) -> String {
@@ -168,6 +168,22 @@ fn a_second_visit_is_a_draw_only_inside_the_search() {
     assert!(!pos.is_threefold());
     shuffle(&mut pos);
     assert!(pos.is_draw(0) && pos.is_threefold());
+}
+
+#[test]
+fn a_repetition_is_remembered_until_a_capture_or_pawn_move() {
+    for (moves, has_repeated) in [
+        ("", false),
+        ("h1h2 e8e7 h2h1", false),
+        ("h1h2 e8e7 h2h1 e7e8", true),
+        ("h1h2 e8e7 h2h1 e7e8 h1g1", true),
+        ("h1h2 e8e7 h2h1 e7e8 h1g1 e8d7 g1g5 d7d6", true),
+        ("h1h2 e8e7 h2h1 e7e8 a2a3", false),
+        ("h1h2 e8e7 h2h1 e7e8 a2a3 e8e7 h1h2 e7e6 h2h3", false),
+    ] {
+        let (pos, line) = after("4k3/8/8/8/8/8/P7/K6R w - - 0 1", moves);
+        assert_eq!(pos.has_repeated(&line), has_repeated, "{moves}");
+    }
 }
 
 #[test]

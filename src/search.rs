@@ -266,6 +266,7 @@ struct Search<'a> {
     limits: Limits,
     start: Instant,
     helpers: Vec<SharedCounts>,
+    tablebase_below_root: Option<&'a Tablebase>,
 }
 
 impl Search<'_> {
@@ -292,25 +293,32 @@ impl Engine<'_> {
             .split_first_mut()
             .expect("a search has at least one thread");
         assert!((1..=MAX_PLY as i32).contains(&limits.depth));
+        let start = Instant::now();
         let mut moves = movegen::legal(&root.0);
         moves.reverse();
         if moves.is_empty() {
             return None;
         }
+        let best_in_tables = self.tablebase.best_root_moves(root, &moves);
+        let (root_moves, tablebase_below_root, root_tablebase_hits) = match &best_in_tables {
+            Some(best) => (best.as_slice(), None, moves.len() as u64),
+            None => (moves.as_slice(), Some(self.tablebase), 0),
+        };
         let search = Search {
             engine: self,
             limits,
-            start: Instant::now(),
+            start,
             helpers: helper_histories
                 .iter()
                 .map(|_| SharedCounts::default())
                 .collect(),
+            tablebase_below_root,
         };
         std::thread::scope(|scope| {
             for (counts, history) in search.helpers.iter().zip(helper_histories) {
-                let (search, moves, root) = (&search, &moves, root.clone());
+                let (search, root) = (&search, root.clone());
                 let help = move || {
-                    Worker::new(search, root, history, Some(counts)).deepen(moves, None);
+                    Worker::new(search, root, history, Some(counts)).deepen(root_moves, None);
                 };
                 if let Err(error) = Builder::new().spawn_scoped(scope, help) {
                     eprintln!("Cannot start all search threads: {error}");
@@ -318,7 +326,8 @@ impl Engine<'_> {
                 }
             }
             let mut main = Worker::new(&search, root.clone(), history, None);
-            let best = main.deepen(&moves, Some(on_info));
+            main.counts.tablebase_hits = root_tablebase_hits;
+            let best = main.deepen(root_moves, Some(on_info));
             self.signals.cancel.store(true, Relaxed);
             Some(best)
         })
@@ -649,7 +658,8 @@ impl<'a> Worker<'a> {
         if ply >= MAX_PLY {
             return Ok(self.evaluate(ply, pos));
         }
-        if let Some(wdl) = self.search.engine.tablebase.probe(pos) {
+        let tablebase = self.search.tablebase_below_root;
+        if let Some(wdl) = tablebase.and_then(|tablebase| tablebase.probe(pos)) {
             self.counts.tablebase_hits += 1;
             return Ok(tablebase_score(pos, ply, wdl));
         }

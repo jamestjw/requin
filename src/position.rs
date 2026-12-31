@@ -551,9 +551,13 @@ impl Position {
         next
     }
 
+    fn reversible_plies(&self) -> u32 {
+        self.rule50.min(self.plies_from_null)
+    }
+
     fn record(&mut self, line: &mut Line) {
         line.0.truncate(self.height as usize);
-        self.occurrence = line.occurrence(self.key, self.rule50.min(self.plies_from_null));
+        self.occurrence = line.occurrence(self.key, self.reversible_plies());
         line.0.push(Visit {
             key: self.key,
             occurrence: self.occurrence,
@@ -644,6 +648,14 @@ impl Position {
 
     pub fn is_threefold(&self) -> bool {
         self.occurrence == Occurrence::Third
+    }
+
+    pub fn has_repeated(&self, line: &Line) -> bool {
+        line.0
+            .iter()
+            .rev()
+            .take((4..=self.reversible_plies()).count())
+            .any(|visit| visit.occurrence != Occurrence::First)
     }
 
     fn has_dead_material(&self) -> bool {
