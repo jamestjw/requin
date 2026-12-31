@@ -1,5 +1,7 @@
 # Train Requin from its own games
 
+[First experiment: promotions and hidden-width comparisons](RESULTS.md)
+
 Run these commands from the repository root. You need Rust 1.95, Git, Make,
 and a C++17 compiler for fastchess. The first build fetches the pinned source
 dependencies. After that the loop runs offline. It needs no chess data.
