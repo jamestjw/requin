@@ -289,6 +289,71 @@ fn score(m: &Report) -> f64 {
     100.0 * (m.wins as f64 + 0.5 * m.draws as f64) / (m.wins + m.draws + m.losses) as f64
 }
 
+pub fn compare(
+    attempts: [&str; 2],
+    out: &Path,
+    fast: &Path,
+    depth: i32,
+    pairs: usize,
+    seed: u64,
+) -> Result<()> {
+    if pairs == 0 || !(1..=MAX_PLY as i32).contains(&depth) {
+        return Err(crate::USAGE.into());
+    }
+    let [a, b] = attempts.map(Path::new);
+    let networks = [a, b].map(|d| d.join("candidate.nnue"));
+    let training = [digest(&a.join("train.bin"))?, digest(&b.join("train.bin"))?];
+    let fingerprints = [digest(&networks[0])?, digest(&networks[1])?];
+    let runner = digest(fast)?;
+    fs::create_dir(out)?;
+    let book = out.join("openings.epd");
+    play::openings(&book, pairs, &mut StdRng::seed_from_u64(seed))?;
+    let text = fs::read_to_string(&book)?;
+    let held: HashSet<_> = text.lines().collect();
+    for (dir, fingerprint) in [a, b].into_iter().zip(&fingerprints) {
+        let attempt: Attempt = serde_json::from_slice(&fs::read(dir.join("result.json"))?)?;
+        if fingerprint != &attempt.candidate {
+            return Err("candidate fingerprint changed".into());
+        }
+        let root = dir
+            .canonicalize()?
+            .parent()
+            .ok_or("no run directory")?
+            .to_owned();
+        let run: Run = serde_json::from_slice(&fs::read(root.join("run.json"))?)?;
+        if runner != run.fastchess {
+            return Err("fastchess changed".into());
+        }
+        for n in 0..=attempt.id {
+            let path = if n == 0 {
+                root.join("baseline.epd")
+            } else {
+                root.join(format!("attempt-{n:05}/openings.epd"))
+            };
+            if fs::read_to_string(path)?
+                .lines()
+                .any(|line| held.contains(line))
+            {
+                return Err("comparison openings overlap a prior match".into());
+            }
+        }
+    }
+    let report = crate::matches::run(out, fast, &networks[0], &networks[1], depth, pairs, None)?;
+    let summary = serde_json::json!({
+        "attempts": attempts, "depth": depth, "pairs": pairs, "seed": seed,
+        "first_score_pct": score(&report), "match": report,
+        "same_data": training[0] == training[1], "training": training,
+        "networks": fingerprints, "fastchess": runner, "openings": digest(&book)?,
+        "executable": digest(&std::env::current_exe()?)?,
+    });
+    fs::write(
+        out.join("comparison.json"),
+        serde_json::to_vec_pretty(&summary)?,
+    )?;
+    println!("{summary}");
+    Ok(())
+}
+
 pub fn verify(root: &str, fast: &str, depth: i32, pairs: usize, seed: u64) -> Result<()> {
     if pairs == 0 || !(1..=MAX_PLY as i32).contains(&depth) {
         return Err(crate::USAGE.into());

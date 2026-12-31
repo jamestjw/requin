@@ -72,6 +72,19 @@ fn capped_matches_retain_the_champion_across_resume() {
     let history = fs::read_to_string(run.join("history.tsv")).unwrap();
     assert_eq!(history.matches("Inconclusive").count(), 2);
     let second = run.join("attempt-00002");
+    let comparison = root.join("comparison");
+    ok(trainer()
+        .arg("compare")
+        .arg(&first)
+        .arg(&second)
+        .arg(&comparison)
+        .arg(&fast)
+        .args(["3", "2", "912350"]));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(comparison.join("comparison.json")).unwrap()).unwrap();
+    assert_eq!(report["same_data"], false);
+    assert_eq!(report["match"]["verdict"], "Fixed");
+    assert_eq!(fs::read(run.join("champion.nnue")).unwrap(), zero);
     assert_ne!(
         fs::read(first.join("openings.epd")).unwrap(),
         fs::read(second.join("openings.epd")).unwrap()

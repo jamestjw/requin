@@ -95,7 +95,7 @@ fn dot_products_match_the_portable_version_at_the_extremes() {
     let mut random = Random(126);
     let extremes = [i16::MIN, -1, 0, 1, 31, 32, 1023, 1024, 1025, i16::MAX];
     for scale in [1, 512, 1024, 2048, 8192] {
-        for lanes in [4, 8, 16] {
+        for lanes in [1, 4, 8, 16] {
             let mut lane = || Lane([0; LANE].map(|_| random.pick(&extremes).unwrap()));
             let sums: Vec<Lane> = (0..lanes).map(|_| lane()).collect();
             let weights: Vec<Lane> = (0..lanes).map(|_| lane()).collect();
@@ -220,7 +220,12 @@ fn assert_same_as_fresh(accumulators: &mut Accumulators, ply: usize, pos: &Posit
 
 #[test]
 fn lazy_sums_match_a_fresh_start_across_skipped_plies_and_siblings() {
-    let network = sample(128);
+    for width in [32, 128] {
+        check_lazy_sums(sample(width));
+    }
+}
+
+fn check_lazy_sums(network: Network) {
     let mut random = Random(126);
     for (fen, plies) in [
         (crate::position::START_FEN, MAX_PLY),

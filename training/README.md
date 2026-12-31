@@ -60,6 +60,31 @@ and uncertainty, and `games.pgn` for the moves and network fingerprints.
 These results describe this opening distribution and search depth. Do not
 add the Elo estimates from early-stopped matches to estimate absolute strength.
 
+## Compare hidden widths
+
+The default trainer exports 128 units per perspective (197,408 bytes).
+Build the 32-unit version (49,376 bytes) separately so both executables
+remain available. With the same seed and settings, the zero actors should
+generate identical first-attempt training records. Later actors play
+different games, so later comparisons measure the entire training series.
+
+```sh
+cargo +1.95.0 build --release --locked --manifest-path training/Cargo.toml \
+  --features small --target-dir target/build32
+small=target/build32/release/requin-training
+"$small" start target/demo32 "$fast" 1 384 2 6 256 20261231
+"$small" compare target/demo32/attempt-00001 "$run/attempt-00001" \
+  target/width-demo "$fast" 3 128 480512
+```
+
+`compare` requires a new output directory. It checks both candidate
+fingerprints and excludes baseline and promotion openings through each
+specified attempt. `comparison.json` reports the first candidate's score,
+whether the shuffled training files matched, and BLAKE2b-256 digests.
+Both engines use the same executable. This fixed match cannot promote.
+Use the corresponding width's trainer for `verify` and the exact original
+binary for `resume`.
+
 ## How promotion works
 
 Both players run the same executable with one thread, a 4 MB hash table, and

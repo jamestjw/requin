@@ -86,7 +86,7 @@ impl Network {
         let field = |i: usize| i32::from_le_bytes(header[i..i + 4].try_into().unwrap());
         let (inputs, width, scale) = (field(8), field(12), field(16));
         let is_supported = inputs == INPUTS as i32
-            && matches!(width, 128 | 256 | 512)
+            && matches!(width, 32 | 128 | 256 | 512)
             && (1..=MAX_ACCUMULATOR_SCALE).contains(&scale)
             && scale.count_ones() == 1
             && field(20) == OUTPUT_SCALE
@@ -288,6 +288,7 @@ impl<'a> Accumulators<'a> {
 
     fn update(&mut self, ply: usize) {
         match self.network.lanes {
+            1 => self.update_lanes::<1>(ply),
             4 => self.update_lanes::<4>(ply),
             8 => self.update_lanes::<8>(ply),
             16 => self.update_lanes::<16>(ply),

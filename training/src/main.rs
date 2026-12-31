@@ -13,7 +13,7 @@ use requin::{nnue::Network, uci};
 use series::{Attempt, Config, Series};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const WIDTH: usize = 128;
+const WIDTH: usize = if cfg!(feature = "small") { 32 } else { 128 };
 const QA: i16 = 512;
 const QB: i32 = 4096;
 const SCALE: i32 = 200;
@@ -35,11 +35,22 @@ const USAGE: &str = "Usage:
   requin-training start RUN FASTCHESS ATTEMPTS GAMES DEPTH EPOCHS PAIRS SEED
   requin-training resume RUN FASTCHESS TOTAL_ATTEMPTS
   requin-training verify RUN FASTCHESS DEPTH PAIRS SEED
+  requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS DEPTH PAIRS SEED
   requin-training engine NETWORK";
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let (mut series, limit) = match args.as_slice() {
+        [cmd, a, b, out, fast, depth, pairs, seed] if cmd == "compare" => {
+            return series::compare(
+                [a, b],
+                Path::new(out),
+                Path::new(fast),
+                depth.parse()?,
+                pairs.parse()?,
+                seed.parse()?,
+            );
+        }
         [cmd, root, fast, depth, pairs, seed] if cmd == "verify" => {
             return series::verify(root, fast, depth.parse()?, pairs.parse()?, seed.parse()?);
         }
