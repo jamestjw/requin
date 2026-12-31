@@ -24,6 +24,13 @@ supports the Universal Chess Interface (UCI). The program contains its network,
 so it needs no other files. The [UCI reference](UCI.md) lists the options and the
 `go` arguments.
 
+### Train a network from self-play
+
+The [Rust trainer](training/README.md) uses Requin to play both sides and
+Bullet to fit a new network on the CPU. The first games use material values.
+Later games use the previous generation's network. You can try the result with
+`--eval-file` without changing the network in the program.
+
 ### Use tables for simple endings
 
 The network learned from positions with six pieces or more, and it misjudges many

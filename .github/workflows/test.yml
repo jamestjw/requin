@@ -14,3 +14,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --release
+
+  training:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: training
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95 --profile minimal --component clippy,rustfmt
+      - run: cargo +1.95 fmt --check
+      - run: cargo +1.95 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.95 test --locked --release

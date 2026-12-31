@@ -1,0 +1,11 @@
+[package]
+name = "requin-training"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+bullet_lib = { git = "https://github.com/jw1912/bullet", rev = "feab6443fc523c9d349427bca2d5bb3c04369420", default-features = false, features = ["cpu"] }
+rand = "0.9"
+requin = { path = ".." }
