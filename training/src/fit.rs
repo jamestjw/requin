@@ -29,7 +29,14 @@ const OUTPUT_BIAS: &str = "l1b";
 
 type Trainer = ValueTrainer<optimiser::AdamWOptimiser, Chess768, NoOutputBuckets>;
 
-pub fn train(dir: &Path, positions: usize, epochs: usize, seed: u64) -> Result<(Vec<u8>, Network)> {
+pub fn train(
+    dir: &Path,
+    positions: usize,
+    epochs: usize,
+    seed: u64,
+    parent: Option<&[u8]>,
+    probes: &[String],
+) -> Result<(Vec<u8>, Network)> {
     let data = dir.join("train.bin");
     let checkpoints = dir.join("checkpoints");
     fs::create_dir_all(&checkpoints)?;
@@ -79,7 +86,7 @@ pub fn train(dir: &Path, positions: usize, epochs: usize, seed: u64) -> Result<(
                     .concat(input.forward(ntm).screlu()),
             )
         });
-    initialise(&mut trainer, seed)?;
+    initialise(&mut trainer, seed, parent)?;
 
     let batch_size = positions.div_ceil(32).clamp(32, 4096).min(positions);
     let schedule = TrainingSchedule {
@@ -91,9 +98,11 @@ pub fn train(dir: &Path, positions: usize, epochs: usize, seed: u64) -> Result<(
             start_superbatch: 1,
             end_superbatch: epochs,
         },
-        wdl_scheduler: wdl::ConstantWDL { value: 0.5 },
+        wdl_scheduler: wdl::ConstantWDL {
+            value: if parent.is_some() { 0.5 } else { 1.0 },
+        },
         lr_scheduler: lr::DropLR {
-            start: 0.001,
+            start: if parent.is_some() { 0.0005 } else { 0.001 },
             gamma: 0.2,
             drop: epochs.div_ceil(2),
         },
@@ -118,12 +127,13 @@ pub fn train(dir: &Path, positions: usize, epochs: usize, seed: u64) -> Result<(
     }
     let bytes = encode(&body);
     let net = Network::decode(&bytes)?;
-    verify_parity(&mut trainer, &net)?;
+    verify_parity(&mut trainer, &net, probes)?;
     Ok((bytes, net))
 }
 
-fn initialise(trainer: &mut Trainer, seed: u64) -> Result<()> {
+fn initialise(trainer: &mut Trainer, seed: u64, parent: Option<&[u8]>) -> Result<()> {
     let mut rng = StdRng::seed_from_u64(seed);
+    let mut body = parent.map(|bytes| &bytes[28..]);
     for (id, centre, radius) in [
         (INPUT_WEIGHTS, 0.0, 0.08),
         (INPUT_BIAS, 0.1, 0.0),
@@ -132,7 +142,22 @@ fn initialise(trainer: &mut Trainer, seed: u64) -> Result<()> {
     ] {
         let tensor = trainer.optimiser.graph.get_weights(id);
         let len = tensor.single_size();
-        let values: Vec<f32> = if radius == 0.0 {
+        let values: Vec<f32> = if let Some(bytes) = &mut body {
+            if id == OUTPUT_BIAS {
+                vec![i32::from_le_bytes((*bytes).try_into()?) as f32 / (i32::from(QA) * QB) as f32]
+            } else {
+                let scale = if id == OUTPUT_WEIGHTS {
+                    QB as f32
+                } else {
+                    QA as f32
+                };
+                let (data, rest) = bytes.split_at(2 * len);
+                *bytes = rest;
+                data.chunks_exact(2)
+                    .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / scale)
+                    .collect()
+            }
+        } else if radius == 0.0 {
             vec![centre; len]
         } else {
             (0..len)
@@ -159,23 +184,17 @@ fn initialise(trainer: &mut Trainer, seed: u64) -> Result<()> {
     Ok(())
 }
 
-fn verify_parity(trainer: &mut Trainer, net: &Network) -> Result<()> {
-    for board in [
-        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R",
-        "8/5pk1/1r3p1p/3P4/8/4B1P1/5P1P/2R3K1",
-    ] {
-        for side in ["w", "b"] {
-            let fen = format!("{board} {side} - - 0 1");
-            let (pos, _) = Position::from_fen(&fen)?;
-            let expected = trainer.eval(&fen) * SCALE as f32;
-            let internal = Accumulators::new(net, &pos).evaluate(0, &pos);
-            let actual = internal as f32 * 100.0 / PieceType::Pawn.value() as f32;
-            if !expected.is_finite() || (actual - expected).abs() > 10.0 {
-                return Err(format!(
-                    "NNUE parity failed for {fen}. Bullet {expected:.2} cp, Requin {actual:.2} cp"
-                )
-                .into());
-            }
+fn verify_parity(trainer: &mut Trainer, net: &Network, probes: &[String]) -> Result<()> {
+    for fen in probes {
+        let (pos, _) = Position::from_fen(fen)?;
+        let expected = trainer.eval(fen) * SCALE as f32;
+        let internal = Accumulators::new(net, &pos).evaluate(0, &pos);
+        let actual = internal as f32 * 100.0 / PieceType::Pawn.value() as f32;
+        if !expected.is_finite() || (actual - expected).abs() > 10.0 {
+            return Err(format!(
+                "NNUE parity failed for {fen}. Bullet {expected:.2} cp, Requin {actual:.2} cp"
+            )
+            .into());
         }
     }
     Ok(())

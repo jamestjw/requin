@@ -25,4 +25,5 @@ jobs:
       - run: rustup toolchain install 1.95 --profile minimal --component clippy,rustfmt
       - run: cargo +1.95 fmt --check
       - run: cargo +1.95 clippy --locked --all-targets -- -D warnings
-      - run: cargo +1.95 test --locked --release
+      - run: make -j2 fastchess
+      - run: FASTCHESS="$PWD/../target/fastchess/fastchess" cargo +1.95 test --locked --release -- --include-ignored

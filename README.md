@@ -26,10 +26,11 @@ so it needs no other files. The [UCI reference](UCI.md) lists the options and th
 
 ### Train a network from self-play
 
-The [Rust trainer](training/README.md) uses Requin to play both sides and
-Bullet to fit a new network on the CPU. The first games use material values.
-Later games use the previous generation's network. You can try the result with
-`--eval-file` without changing the network in the program.
+The [Rust trainer](training/README.md) starts with a network that returns zero
+for every position. Requin plays both sides. Bullet trains each candidate on
+the CPU. A candidate must beat the current network in paired fastchess games
+before it can generate the next generation's data. This build omits the
+bundled network, the bishop-and-knight formula, and tablebase lookups.
 
 ### Use tables for simple endings
 

@@ -1,53 +1,96 @@
-use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::{fs, path::Path, process::Command};
 
 use requin::nnue::Network;
 
-fn run(path: &Path, epochs: &str) -> Vec<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_requin-training"))
-        .arg(path)
-        .args(["2", "8", "2", epochs, "42"])
-        .env("REQUIN_EVAL_FILE", "missing.nnue")
-        .output()
-        .unwrap();
+fn trainer() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_requin-training"));
+    cmd.env("REQUIN_EVAL_FILE", "missing.nnue")
+        .env("REQUIN_SYZYGY_PATH", "missing-tablebases");
+    cmd
+}
+
+fn start(run: &Path, fast: &Path) -> Command {
+    let mut cmd = trainer();
+    cmd.arg("start")
+        .arg(run)
+        .arg(fast)
+        .args(["1", "12", "2", "2", "2", "42"]);
+    cmd
+}
+
+fn ok(cmd: &mut Command) {
+    let output = cmd.output().unwrap();
     assert!(
         output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut actor = Network::decode(&fs::read(path.join("material.nnue")).unwrap()).unwrap();
-    let mut fingerprints = Vec::new();
-    for generation in ["g1", "g2"] {
-        let dir = path.join(generation);
-        let summary = fs::read_to_string(dir.join("summary.txt")).unwrap();
-        let net = Network::decode(&fs::read(dir.join("network.nnue")).unwrap()).unwrap();
-        assert!(summary.contains(&format!("actor={}", actor.fingerprint())));
-        assert!(summary.contains(&format!("student={}", net.fingerprint())));
-        assert_ne!(net.fingerprint(), actor.fingerprint());
-        assert!(dir.join("train.bin").metadata().unwrap().len() > 0);
-        fingerprints.push(net.fingerprint().to_owned());
-        actor = net;
-    }
-    fingerprints
 }
 
 #[test]
-fn seeded_self_play_reproduces_both_generations() {
-    let root = std::env::temp_dir().join(format!("requin-training-{}", std::process::id()));
+fn failed_match_never_promotes_or_imports_weights() {
+    let dir = std::env::temp_dir().join(format!("failed-match-{}", std::process::id()));
+    let invalid = std::env::current_exe().unwrap();
+    let run = dir.join("series");
+    fs::create_dir(&dir).unwrap();
+    let fast = dir.join("not-executable");
+    fs::write(&fast, b"invalid").unwrap();
+    let output = start(&run, &fast).output().unwrap();
+    assert!(!output.status.success());
+    assert!(run.join("pending/candidate.nnue").is_file());
+    let zero = fs::read(run.join("zero.nnue")).unwrap();
+    assert!(zero[28..].iter().all(|&v| v == 0));
+    assert_eq!(fs::read(run.join("champion.nnue")).unwrap(), zero);
+    assert!(!run.join("attempt-00001").exists());
+    let resumed = trainer()
+        .arg("resume")
+        .arg(&run)
+        .arg(invalid)
+        .arg("1")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&resumed.stderr).contains("changed"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires FASTCHESS pointing to the documented fastchess build"]
+fn capped_matches_retain_the_champion_across_resume() {
+    let fast = std::env::var_os("FASTCHESS").unwrap();
+    let root = std::env::temp_dir().join(format!("paired games {}", std::process::id()));
     fs::create_dir(&root).unwrap();
-    let first = run(&root.join("first"), "2");
-    assert_eq!(first, run(&root.join("repeat"), "2"));
-    let longer = run(&root.join("longer"), "3");
-    assert_ne!(first[0], longer[0]);
-    assert_eq!(
-        fs::read(root.join("first/g1/train.bin")).unwrap(),
-        fs::read(root.join("longer/g1/train.bin")).unwrap()
-    );
+    let run = root.join("first");
+    ok(&mut start(&run, Path::new(&fast)));
+    let zero = fs::read(run.join("zero.nnue")).unwrap();
+    let first = run.join("attempt-00001");
+    let candidate = fs::read(first.join("candidate.nnue")).unwrap();
+    assert_ne!(candidate, zero);
+    Network::decode(&candidate).unwrap();
+    fs::create_dir(run.join("pending")).unwrap();
+    ok(trainer().arg("resume").arg(&run).arg(&fast).arg("2"));
+    assert_eq!(fs::read(run.join("champion.nnue")).unwrap(), zero);
+    let history = fs::read_to_string(run.join("history.tsv")).unwrap();
+    assert_eq!(history.matches("Inconclusive").count(), 2);
+    let second = run.join("attempt-00002");
     assert_ne!(
-        fs::read(root.join("first/g2/train.bin")).unwrap(),
-        fs::read(root.join("longer/g2/train.bin")).unwrap()
+        fs::read(first.join("openings.epd")).unwrap(),
+        fs::read(second.join("openings.epd")).unwrap()
     );
+    let repeat = root.join("repeat");
+    ok(&mut start(&repeat, Path::new(&fast)));
+    assert_eq!(
+        fs::read(repeat.join("attempt-00001/candidate.nnue")).unwrap(),
+        candidate
+    );
+    fs::write(first.join("fresh.bin"), b"corrupt").unwrap();
+    let bad = trainer()
+        .arg("resume")
+        .arg(&run)
+        .arg(&fast)
+        .arg("3")
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(!run.join("attempt-00003").exists());
     fs::remove_dir_all(root).unwrap();
 }

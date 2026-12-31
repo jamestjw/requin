@@ -1,17 +1,18 @@
 mod fit;
+mod matches;
 mod play;
+mod series;
 
-use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::thread;
 
 use bullet_lib::game::formats::bulletformat::{BulletFormat, ChessBoard};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
-use requin::nnue::Network;
-use requin::types::MAX_PLY;
+use requin::{nnue::Network, uci};
+use series::{Attempt, Config, Series};
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const WIDTH: usize = 128;
 const QA: i16 = 512;
 const QB: i32 = 4096;
@@ -26,102 +27,162 @@ fn encode(body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn material() -> Vec<u8> {
-    const MAX_COPIES: usize = 10;
-    let mut weights = vec![0i16; (768 + 1 + 2) * WIDTH];
-    for (piece, cp) in [100, 320, 330, 500, 900].into_iter().enumerate() {
-        let value = (cp * QB / SCALE) as i16;
-        for threshold in 1..=MAX_COPIES {
-            let neuron = piece * MAX_COPIES + threshold - 1;
-            for square in 0..64 {
-                weights[(piece * 64 + square) * WIDTH + neuron] = QA;
-            }
-            weights[768 * WIDTH + neuron] = (1 - threshold as i16) * QA;
-            weights[769 * WIDTH + neuron] = value;
-            weights[770 * WIDTH + neuron] = -value;
-        }
-    }
-    let mut body: Vec<_> = weights.into_iter().flat_map(i16::to_le_bytes).collect();
-    body.extend(0i32.to_le_bytes());
-    encode(&body)
+fn zero() -> Vec<u8> {
+    encode(&vec![0; 2 * WIDTH * (768 + 1 + 2) + 4])
 }
 
-const USAGE: &str = "Usage: requin-training NEW_DIRECTORY GENERATIONS GAMES DEPTH EPOCHS SEED";
+const USAGE: &str = "Usage:
+  requin-training start RUN FASTCHESS ATTEMPTS GAMES DEPTH EPOCHS PAIRS SEED
+  requin-training resume RUN FASTCHESS TOTAL_ATTEMPTS
+  requin-training verify RUN FASTCHESS DEPTH PAIRS SEED
+  requin-training engine NETWORK";
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [out, rounds, games, depth, epochs, seed] = args.as_slice() else {
-        return Err(USAGE.into());
-    };
-    let rounds: usize = rounds.parse()?;
-    let games: usize = games.parse()?;
-    let depth: i32 = depth.parse()?;
-    let epochs: usize = epochs.parse()?;
-    let seed: u64 = seed.parse()?;
-    if rounds == 0 || games == 0 || !(1..=MAX_PLY as i32).contains(&depth) || epochs == 0 {
-        return Err(USAGE.into());
-    }
-
-    let out = Path::new(out);
-    fs::create_dir(out)?;
-    let mut actor = out.join("material.nnue");
-    fs::write(&actor, material())?;
-    let mut rng = StdRng::seed_from_u64(seed);
-    for generation in 1..=rounds {
-        let dir = out.join(format!("g{generation}"));
-        fs::create_dir(&dir)?;
-        let teacher = Network::decode(&fs::read(&actor)?)?;
-        let mut data = Vec::new();
-        let mut results = [0usize; 4];
-        for _ in 0..games {
-            let game = play::game(&teacher, depth, &mut rng);
-            let index = match game.outcome {
-                Some(1.0) => 0,
-                Some(0.5) => 1,
-                Some(_) => 2,
-                None => 3,
+    let (mut series, limit) = match args.as_slice() {
+        [cmd, root, fast, depth, pairs, seed] if cmd == "verify" => {
+            return series::verify(root, fast, depth.parse()?, pairs.parse()?, seed.parse()?);
+        }
+        [cmd, path] if cmd == "engine" => {
+            uci::run(uci::Startup {
+                network: Network::load(path)?,
+                network_path: Some(path.clone()),
+                tablebase_path: None,
+            });
+            return Ok(());
+        }
+        [cmd, root, fast, limit, games, depth, epochs, pairs, seed] if cmd == "start" => {
+            let limit = limit.parse::<std::num::NonZeroUsize>()?.get();
+            let config = Config {
+                games: games.parse()?,
+                depth: depth.parse()?,
+                epochs: epochs.parse()?,
+                pairs: pairs.parse()?,
+                seed: seed.parse()?,
             };
-            results[index] += 1;
-            data.extend(game.positions);
+            (Series::open(root, fast, Some(config))?, limit)
         }
-        if data.is_empty() {
-            return Err("no usable positions from completed games. Increase the game count".into());
+        [cmd, root, fast, limit] if cmd == "resume" => {
+            (Series::open(root, fast, None)?, limit.parse()?)
         }
-        data.shuffle(&mut rng);
-        fs::write(dir.join("train.bin"), ChessBoard::as_bytes_slice(&data))?;
-        let positions = data.len();
-        drop(data);
-        let init_seed = rng.random();
-        let summary = format!(
-            "generation={generation} seed={seed} init_seed={init_seed} depth={depth} epochs={epochs}\n\
-             actor={} games={games} white_draw_black_capped={results:?} positions={positions}\n",
-            teacher.fingerprint()
-        );
-        print!("{summary}");
-        let (bytes, student) = fit::train(&dir, positions, epochs, init_seed)?;
-        actor = dir.join("network.nnue");
-        fs::write(dir.join("network.tmp"), bytes)?;
-        fs::rename(dir.join("network.tmp"), &actor)?;
-        let summary = format!("{summary}student={}\n", student.fingerprint());
-        fs::write(dir.join("summary.txt"), summary)?;
-        println!("{} {}", actor.display(), student.fingerprint());
+        _ => return Err(USAGE.into()),
+    };
+    while series.history.len() < limit {
+        let dir = series.begin()?;
+        let attempt = run(&series, &dir)?;
+        series.commit(&dir, attempt)?;
     }
+    println!("Champion: {}", series.champion().display());
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use requin::{nnue::Accumulators, position::Position, types::PieceType};
-
-    #[test]
-    fn material_counts_duplicates_from_either_side() {
-        let net = Network::decode(&material()).unwrap();
-        for (side, sign) in [("w", 1), ("b", -1)] {
-            let fen = format!("4k3/8/8/8/8/8/PP6/4K3 {side} - - 0 1");
-            let (pos, _) = Position::from_fen(&fen).unwrap();
-            let score = Accumulators::new(&net, &pos).evaluate(0, &pos);
-            assert_eq!(score, sign * 2 * PieceType::Pawn.value());
-        }
+fn run(series: &Series, dir: &Path) -> Result<Attempt> {
+    let cfg = &series.config;
+    let n = series.history.len() + 1;
+    let actor = series.champion();
+    let bytes = fs::read(&actor)?;
+    let net = Network::decode(&bytes)?;
+    let mut rng = StdRng::seed_from_u64(cfg.seed.wrapping_add(n as u64));
+    let probes = series.book(dir, &mut StdRng::seed_from_u64(rng.random()))?;
+    let (data, results) = generate(&net, cfg, &mut rng);
+    if data.is_empty() {
+        return Err("no quiet positions from completed games".into());
     }
+    let fresh = data.len();
+    let shard = dir.join("fresh.bin");
+    fs::write(&shard, ChessBoard::as_bytes_slice(&data))?;
+    drop(data);
+    let mut samples = fs::read(&shard)?;
+    for old in series.history.iter().rev().take(3) {
+        if old.actor != net.fingerprint() {
+            break;
+        }
+        samples.extend(fs::read(series.path(old.id).join("fresh.bin"))?);
+    }
+    let (records, []) = samples.as_chunks_mut::<32>() else {
+        return Err("incomplete Bullet record".into());
+    };
+    records.shuffle(&mut rng);
+    let positions = records.len();
+    fs::write(dir.join("train.bin"), samples)?;
+    println!(
+        "Attempt {n}: {results:?} (white, draw, black, capped), {fresh} new samples, {positions} total"
+    );
+    let parent = (series.generation() > 0).then_some(bytes.as_slice());
+    let (weights, student) = fit::train(dir, positions, cfg.epochs, rng.random(), parent, &probes)?;
+    let candidate = dir.join("candidate.nnue");
+    fs::write(&candidate, weights)?;
+    let gate = matches::run(
+        dir,
+        &series.fast,
+        &candidate,
+        &actor,
+        cfg.depth,
+        cfg.pairs,
+        Some(n),
+    )?;
+    println!("Attempt {n}: {gate:?}");
+    let baseline = if gate.verdict == matches::Verdict::Promote {
+        let check = dir.join("baseline");
+        fs::create_dir(&check)?;
+        fs::copy(series.root.join("baseline.epd"), check.join("openings.epd"))?;
+        Some(matches::run(
+            &check,
+            &series.fast,
+            &candidate,
+            &series.root.join("zero.nnue"),
+            cfg.depth,
+            cfg.baseline_pairs(),
+            None,
+        )?)
+    } else {
+        None
+    };
+    Ok(Attempt {
+        id: n,
+        actor: net.fingerprint().into(),
+        candidate: student.fingerprint().into(),
+        results,
+        fresh,
+        positions,
+        shard: series::digest(&shard)?,
+        gate,
+        baseline,
+    })
+}
+
+fn generate(net: &Network, cfg: &Config, rng: &mut StdRng) -> (Vec<ChessBoard>, [usize; 4]) {
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(3)
+        .min(cfg.games);
+    let seeds: Vec<u64> = (0..cfg.games).map(|_| rng.random()).collect();
+    let mut data = Vec::new();
+    let mut results = [0; 4];
+    thread::scope(|scope| {
+        let jobs: Vec<_> = seeds
+            .chunks(cfg.games.div_ceil(workers))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|&seed| play::game(net, cfg.depth, &mut StdRng::seed_from_u64(seed)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for job in jobs {
+            for game in job.join().unwrap() {
+                let index = match game.outcome {
+                    Some(1.0) => 0,
+                    Some(0.5) => 1,
+                    Some(_) => 2,
+                    None => 3,
+                };
+                results[index] += 1;
+                data.extend(game.positions);
+            }
+        }
+    });
+    (data, results)
 }
