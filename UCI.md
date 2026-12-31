@@ -21,7 +21,7 @@ Requin limits a number to the range of its option.
 
 | Option | Default | Values | Meaning |
 | --- | --- | --- | --- |
-| `Threads` | 1 | 1 to the number of CPU threads | Number of search threads. A new number clears the [move history](#move-history). |
+| `Threads` | 1 | 1 to the number of CPU threads | Number of search threads. A new number clears what the engine [learned from earlier searches](#what-the-engine-learns-from-a-search). |
 | `Hash` | 24 | 1 to 32768 | Size of the hash table in MB. A new size clears the table. |
 | `Move Overhead` | 30 | 0 to 5000 | Milliseconds that the engine subtracts from its time for each move. |
 | `Ponder` | `false` | `true` or `false` | Tells the GUI that the engine supports [pondering](#pondering). The value does not change the search. |
@@ -35,15 +35,23 @@ precedence over `REQUIN_EVAL_FILE`. Every path must be valid UTF-8.
 ### Network files
 
 `EvalFile` accepts the OxRequin formats `OXNNUE02`, `OXNNUE03`, and `OXNNUE04`.
-A new network clears the hash table and the [move history](#move-history), and the
-engine replies with the BLAKE2b hash of the file. If the file is not valid, the
+A new network clears the hash table and what the engine
+[learned from earlier searches](#what-the-engine-learns-from-a-search). The engine
+replies with the BLAKE2b hash of the file. If the file is not valid, the
 engine sends an error and keeps the current network.
 
-### Move history
+### What the engine learns from a search
 
-Each search thread records which moves did well in its search, and it tries those
-moves first. The history lasts from one `go` command to the next, as the hash table
-does. `ucinewgame` clears both.
+The engine keeps two records from one `go` command to the next:
+
+- **Move history.** Each search thread records which moves did well in its search,
+  and it tries those moves first.
+- **Evaluation corrections.** The threads share one record of how far the network's
+  scores were from the search results. The engine corrects the score of a position
+  by the errors in positions with the same pawns, or with the same other pieces of
+  one side. A correction is at most one pawn.
+
+`ucinewgame` clears both records and the hash table.
 
 ### Syzygy tables
 

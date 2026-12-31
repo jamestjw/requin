@@ -106,6 +106,8 @@ pub struct Position {
     by_colour: [Bitboard; 2],
     board: [Option<Piece>; 64],
     key: u64,
+    pawn_key: u16,
+    non_pawn_keys: [u16; 2],
     checkers: Bitboard,
     height: u32,
     rule50: u32,
@@ -200,6 +202,14 @@ impl Position {
 
     pub fn key(&self) -> u64 {
         mix_rule50(self.key, self.rule50)
+    }
+
+    pub fn pawn_key(&self) -> u16 {
+        self.pawn_key
+    }
+
+    pub fn non_pawn_key(&self, colour: Colour) -> u16 {
+        self.non_pawn_keys[colour.index()]
     }
 
     pub fn approximate_key_after(&self, m: Move) -> u64 {
@@ -467,7 +477,13 @@ impl Position {
         let bit = Bitboard::of(sq);
         self.by_type[piece.kind().index()] ^= bit;
         self.by_colour[piece.colour().index()] ^= bit;
-        self.key ^= zobrist::piece(piece, sq);
+        let key = zobrist::piece(piece, sq);
+        self.key ^= key;
+        let group_key = match piece.kind() {
+            PieceType::Pawn => &mut self.pawn_key,
+            _ => &mut self.non_pawn_keys[piece.colour().index()],
+        };
+        *group_key ^= key as u16;
     }
 
     fn remove(&mut self, placed: Placed) {
@@ -515,6 +531,8 @@ impl Position {
                 ^ zobrist::en_passant(self.ep_square)
                 ^ zobrist::castling(self.castling_rights)
                 ^ zobrist::castling(castling_rights),
+            pawn_key: self.pawn_key,
+            non_pawn_keys: self.non_pawn_keys,
             checkers: Bitboard::EMPTY,
             height: self.height + 1,
             rule50: if is_irreversible { 0 } else { self.rule50 + 1 },
@@ -700,6 +718,8 @@ impl Position {
                 Colour::White => 0,
                 Colour::Black => zobrist::KEYS.side,
             },
+            pawn_key: 0,
+            non_pawn_keys: [0; 2],
             checkers: Bitboard::EMPTY,
             height: 0,
             rule50: parse_rule50(clocks)?,

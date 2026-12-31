@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use arrayvec::ArrayVec;
 
+use crate::correction::Corrections;
 use crate::endgame;
 use crate::history::{EarlierMoves, History, PieceTo};
 use crate::movegen::{self, MoveList, Wanted};
-use crate::movepick::{self, Killers, MovePicker, Ranked, Stage};
+use crate::movepick::{self, Killers, MovePicker, Picked, Ranked, Stage};
 use crate::nnue::{Accumulators, Network};
 use crate::position::{Line, Position};
 use crate::syzygy::{Tablebase, Wdl};
@@ -59,10 +60,30 @@ fn depth_reduction(depth: i32, index: usize) -> i32 {
     LATE_MOVE_REDUCTIONS[(depth as usize).min(MAX_PLY)][index.min(255)].into()
 }
 
-fn futility_margin(depth: i32, index: usize, history: impl Fn() -> i32) -> Option<i32> {
+fn late_move_reduction(
+    pos: &Position,
+    m: Move,
+    history: i32,
+    depth: i32,
+    index: usize,
+    is_pv: bool,
+) -> i32 {
+    let reduction = depth_reduction(depth, index);
+    if reduction == 0 || !pos.is_quiet(m) || pos.in_check() {
+        return 0;
+    }
+    let history_plies = (history / LATE_MOVE_HISTORY_PER_PLY)
+        .clamp(-LATE_MOVE_HISTORY_MAX_PLIES, LATE_MOVE_HISTORY_MAX_PLIES);
+    (reduction - history_plies - i32::from(is_pv)).clamp(0, depth - 1)
+}
+
+fn futility_margin(depth: i32, index: usize) -> Option<i32> {
     let reduced_depth = (depth - 1 - depth_reduction(depth, index)).max(0);
-    (reduced_depth <= FUTILITY_MAX_REDUCED_DEPTH)
-        .then(|| 29 + 93 * reduced_depth + history() * 21 / 1000)
+    (reduced_depth <= FUTILITY_MAX_REDUCED_DEPTH).then_some(29 + 93 * reduced_depth)
+}
+
+fn futility_bonus(history: i32) -> i32 {
+    history * 21 / 1000
 }
 
 pub struct Stopped;
@@ -257,6 +278,7 @@ pub struct Signals {
 pub struct Engine<'a> {
     pub network: &'a Network,
     pub table: &'a TranspositionTable,
+    pub corrections: &'a Corrections,
     pub tablebase: &'a Tablebase,
     pub signals: &'a Signals,
 }
@@ -346,6 +368,7 @@ struct Worker<'a> {
     root: Position,
     line: Line,
     table: &'a TranspositionTable,
+    corrections: &'a Corrections,
     accumulators: Accumulators<'a>,
     history: &'a mut History,
     killers: [Killers; MAX_PLY],
@@ -369,6 +392,7 @@ impl<'a> Worker<'a> {
         Worker {
             search,
             table: search.engine.table,
+            corrections: search.engine.corrections,
             accumulators: Accumulators::new(search.engine.network, &root),
             root,
             line,
@@ -535,8 +559,8 @@ impl<'a> Worker<'a> {
                 let reduction = if best_score > MATE_IN_MAX_PLY {
                     0
                 } else {
-                    let earlier = EarlierMoves::default();
-                    self.late_move_reduction(&self.root, m, earlier, depth, index, true)
+                    let history = self.history.quiet(&self.root, m, EarlierMoves::default());
+                    late_move_reduction(&self.root, m, history, depth, index, true)
                 };
                 let mut score =
                     self.search_root_move(m, depth - reduction, above, Node::NullWindow)?;
@@ -598,24 +622,6 @@ impl<'a> Worker<'a> {
             }
         }
         Ok(())
-    }
-
-    fn late_move_reduction(
-        &self,
-        pos: &Position,
-        m: Move,
-        earlier: EarlierMoves,
-        depth: i32,
-        index: usize,
-        is_pv: bool,
-    ) -> i32 {
-        let reduction = depth_reduction(depth, index);
-        if reduction == 0 || !pos.is_quiet(m) || pos.in_check() {
-            return 0;
-        }
-        let history_plies = (self.history.quiet(pos, m, earlier) / LATE_MOVE_HISTORY_PER_PLY)
-            .clamp(-LATE_MOVE_HISTORY_MAX_PLIES, LATE_MOVE_HISTORY_MAX_PLIES);
-        (reduction - history_plies - i32::from(is_pv)).clamp(0, depth - 1)
     }
 
     fn earlier_moves(&self, ply: usize) -> EarlierMoves {
@@ -694,8 +700,9 @@ impl<'a> Worker<'a> {
             return self.quiescence(pos, window, ply, QUIESCENCE_CHECKS, eval);
         }
 
+        let corrected_eval = eval.map(|eval| self.corrections.correct(pos, eval));
         let has_non_pawn_material = pos.has_non_pawn_material(pos.side_to_move());
-        if let Some(eval) = eval
+        if let Some(eval) = corrected_eval
             && !is_pv
             && has_non_pawn_material
         {
@@ -723,8 +730,14 @@ impl<'a> Worker<'a> {
             node == Node::NullWindow && !in_check && depth == LATE_QUIET_PRUNING_DEPTH;
         let may_skip_losing_moves =
             !in_check && depth <= LOSING_MOVE_MAX_DEPTH && has_non_pawn_material;
-        let futility_eval = eval.filter(|_| !is_pv && depth <= FUTILITY_MAX_DEPTH);
-        let store = |table: &TranspositionTable, best_move, score, bound| {
+        let futility_eval = corrected_eval.filter(|_| !is_pv && depth <= FUTILITY_MAX_DEPTH);
+        let (table, corrections) = (self.table, self.corrections);
+        let remember = |best_move: Option<Move>, score, bound| {
+            if let Some(eval) = eval
+                && best_move.is_none_or(|m| pos.is_quiet(m))
+            {
+                corrections.learn(pos, depth, eval, score, bound);
+            }
             let entry = Entry {
                 depth,
                 bound,
@@ -743,23 +756,26 @@ impl<'a> Worker<'a> {
         let mut best_move = None;
         let mut tried = MoveList::new();
         let mut index = 0;
-        while let Some((stage, m)) = picker.next(pos, self.history) {
+        loop {
+            let may_skip = index > 0 && window.alpha > -TB_WIN_IN_MAX_PLY;
+            let futility_limit = futility_eval
+                .filter(|_| may_skip)
+                .and_then(|eval| Some(eval + futility_margin(depth, index)?));
+            let is_futile = |m, history| {
+                futility_limit.is_some_and(|limit| limit + futility_bonus(history) <= window.alpha)
+                    && pos.is_quiet(m)
+                    && !pos.gives_check(m)
+            };
+            let Some(Picked { stage, m, history }) = picker.next(pos, self.history, is_futile)
+            else {
+                break;
+            };
             let is_quiet = pos.is_quiet(m);
             let is_late_quiet =
                 may_skip_late_quiets && is_quiet && index >= LATE_QUIET_PRUNING_INDEX;
-            let is_futile = || {
-                let history = || self.history.quiet(pos, m, earlier);
-                is_quiet
-                    && futility_eval.is_some_and(|eval| {
-                        futility_margin(depth, index, history)
-                            .is_some_and(|margin| eval + margin <= window.alpha)
-                    })
-                    && !pos.gives_check(m)
-            };
             let is_losing =
                 || may_skip_losing_moves && loses_material(pos, stage, m, is_quiet, depth);
-            let may_skip = index > 0 && window.alpha > -TB_WIN_IN_MAX_PLY;
-            if is_late_quiet || may_skip && (is_futile() || is_losing()) {
+            if is_late_quiet || is_futile(m, history) || may_skip && is_losing() {
                 index += 1;
                 continue;
             }
@@ -772,7 +788,7 @@ impl<'a> Worker<'a> {
                 };
                 self.search_move(pos, m, depth, window, ply, node)?
             } else {
-                let reduction = self.late_move_reduction(pos, m, earlier, depth, index, is_pv);
+                let reduction = late_move_reduction(pos, m, history, depth, index, is_pv);
                 self.search_late_move(pos, m, depth, reduction, window, ply)?
             };
             if score >= window.beta {
@@ -783,7 +799,7 @@ impl<'a> Worker<'a> {
                 }
                 self.history
                     .learn_from_cutoff(pos, earlier, m, &tried, depth);
-                store(self.table, Some(m), score, Bound::Lower);
+                remember(Some(m), score, Bound::Lower);
                 return Ok(window.beta);
             }
             if score > window.alpha {
@@ -798,9 +814,9 @@ impl<'a> Worker<'a> {
             return Ok(score_without_moves(pos, ply));
         }
         if best_move.is_none() {
-            store(self.table, None, window.alpha, Bound::Upper);
+            remember(None, window.alpha, Bound::Upper);
         } else if node != Node::NullWindow {
-            store(self.table, best_move, window.alpha, Bound::Exact);
+            remember(best_move, window.alpha, Bound::Exact);
         }
         Ok(window.alpha)
     }
@@ -883,6 +899,7 @@ impl<'a> Worker<'a> {
         if ply >= MAX_PLY {
             return Ok(eval);
         }
+        let eval = self.corrections.correct(pos, eval);
         window.alpha = window.alpha.max(eval);
         if eval >= window.beta {
             return Ok(window.beta);

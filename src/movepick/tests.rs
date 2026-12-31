@@ -19,8 +19,8 @@ fn pick_all(pos: &Position, hash_move: Option<Move>, killers: Killers) -> Vec<Mo
 }
 
 fn pick_with(pos: &Position, mut picker: MovePicker, history: &History) -> Vec<Move> {
-    std::iter::from_fn(|| picker.next(pos, history))
-        .map(|(_, m)| m)
+    std::iter::from_fn(|| picker.next(pos, history, |_, _| false))
+        .map(|picked| picked.m)
         .collect()
 }
 
@@ -174,10 +174,51 @@ fn losing_captures_are_ranked_again_after_the_quiet_moves() {
     for [good, bad] in [captures, [captures[1], captures[0]]] {
         let mut history = History::default();
         let mut picker = MovePicker::new(None, Killers::default(), earlier);
-        let (stage, _) = picker.next(&pos, &history).unwrap();
-        assert_eq!(stage, Stage::Quiets);
+        let first = picker.next(&pos, &history, |_, _| false).unwrap();
+        assert_eq!(first.stage, Stage::Quiets);
         history.learn_from_cutoff(&pos, earlier, good, &[bad], 8);
         let picked = names(pick_with(&pos, picker, &history));
         assert_eq!(picked[picked.len() - 2..], names([good, bad]));
     }
+}
+
+#[test]
+fn a_futile_quiet_move_is_dropped_but_killers_and_captures_are_not() {
+    let (pos, _) = load("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2");
+    let find = |name| find_move(&pos, name).unwrap();
+    let earlier = EarlierMoves::default();
+    let mut history = History::default();
+    history.learn_from_cutoff(&pos, earlier, find("b1a3"), &[], 4);
+    let killers = [find("d2d4")].into_iter().collect();
+    let mut picker = MovePicker::new(None, killers, earlier);
+    let is_futile = |_, history| history <= 0;
+    let picked: Vec<Move> = std::iter::from_fn(|| picker.next(&pos, &history, is_futile))
+        .map(|picked| picked.m)
+        .collect();
+    assert_eq!(names(picked), ["e4d5", "d2d4", "b1a3"]);
+}
+
+#[test]
+fn a_killer_gets_the_latest_history_and_a_quiet_move_the_one_it_was_sorted_by() {
+    let (pos, _) = Position::start();
+    let [first_killer, killer, first_quiet, quiet] =
+        ["d2d4", "e2e4", "g1f3", "b1c3"].map(|name| find_move(&pos, name).unwrap());
+    let earlier = EarlierMoves::default();
+    let mut history = History::default();
+    history.learn_from_cutoff(&pos, earlier, first_quiet, &[], 8);
+    history.learn_from_cutoff(&pos, earlier, quiet, &[], 4);
+    let sorted_by = history.quiet(&pos, quiet, earlier);
+
+    let mut picker = MovePicker::new(None, Killers::from([killer, first_killer]), earlier);
+    let mut pick = |history: &History| {
+        let picked = picker.next(&pos, history, |_, _| false).unwrap();
+        (picked.m, picked.history)
+    };
+    assert_eq!(pick(&history).0, first_killer);
+    history.learn_from_cutoff(&pos, earlier, killer, &[], 4);
+    let latest = history.quiet(&pos, killer, earlier);
+    assert_eq!(pick(&history), (killer, latest));
+    assert_eq!(pick(&history).0, first_quiet);
+    history.learn_from_cutoff(&pos, earlier, first_quiet, &[quiet], 8);
+    assert_eq!(pick(&history), (quiet, sorted_by));
 }
