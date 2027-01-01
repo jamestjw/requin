@@ -47,7 +47,7 @@ impl Config {
     }
 
     pub fn baseline_pairs(&self) -> usize {
-        self.pairs.min(64)
+        self.pairs.min(128)
     }
 }
 
@@ -323,7 +323,7 @@ impl Series {
     }
 }
 
-fn score(m: &Report) -> f64 {
+pub fn score(m: &Report) -> f64 {
     100.0 * (m.wins as f64 + 0.5 * m.draws as f64) / (m.wins + m.draws + m.losses) as f64
 }
 
@@ -401,7 +401,7 @@ pub fn filter_test(
 ) -> Result<()> {
     use bullet_lib::game::formats::bulletformat::ChessBoard;
     let run: Run = serde_json::from_slice(&fs::read(root.join("run.json"))?)?;
-    if pairs == 0 || n == 0 || run.fastchess != digest(fast)? {
+    if pairs < 256 || n == 0 || run.fastchess != digest(fast)? {
         return Err(crate::USAGE.into());
     }
     let dir = root.join(format!("attempt-{n:05}"));
@@ -453,6 +453,7 @@ pub fn filter_test(
             seed,
             Some(&parent),
             a.outcome_weight,
+            crate::fit::default_rate(true),
             &probes,
         )?;
         let file = path.join("candidate.nnue");

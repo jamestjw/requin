@@ -1,4 +1,5 @@
 mod fit;
+mod lab;
 mod matches;
 mod play;
 mod ratings;
@@ -42,12 +43,17 @@ const USAGE: &str = "Usage:
   requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS PAIRS SEED
   requin-training ratings OUT FASTCHESS BLUNDER5 RUN [RUN...]
   requin-training filter-test RUN ATTEMPT OUT FASTCHESS PAIRS SEED
+  requin-training lab generate NETWORK OUT.bin GAMES MOVE_MS WORKERS SEED
+  requin-training lab fit PARENT OUT EPOCHS RATE OUTCOME_WEIGHT EXTREME_KEEP SEED DATA.bin [DATA.bin...]
+  requin-training lab loss DATA.bin NETWORK [NETWORK...]
+  requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED
   requin-training engine NETWORK";
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut deadline = u64::MAX;
     let (mut series, limit) = match args.as_slice() {
+        [cmd, rest @ ..] if cmd == "lab" => return lab::run(rest),
         [cmd, run, n, out, fast, pairs, seed] if cmd == "filter-test" => {
             return series::filter_test(
                 Path::new(run),
@@ -152,7 +158,15 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         "Attempt {n}: {move_ms} ms/move, {epochs} epochs, clock {}",
         cfg.clock
     );
-    let (data, results) = generate(&net, cfg, move_ms, &mut rng);
+    let (data, results) = generate(
+        &net,
+        cfg.games,
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(3),
+        move_ms,
+        &mut rng,
+    );
     if data.is_empty() {
         return Err("no quiet positions from completed games".into());
     }
@@ -184,6 +198,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         rng.random(),
         parent,
         outcome_weight,
+        fit::default_rate(parent.is_some()),
         &probes,
     )?;
     let candidate = dir.join("candidate.nnue");
@@ -234,20 +249,18 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
 
 fn generate(
     net: &Network,
-    cfg: &Config,
+    games: usize,
+    workers: usize,
     move_ms: i64,
     rng: &mut StdRng,
 ) -> (Vec<ChessBoard>, [usize; 4]) {
-    let workers = thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(3)
-        .min(cfg.games);
-    let seeds: Vec<u64> = (0..cfg.games).map(|_| rng.random()).collect();
+    let workers = workers.min(games);
+    let seeds: Vec<u64> = (0..games).map(|_| rng.random()).collect();
     let mut data = Vec::new();
     let mut results = [0; 4];
     thread::scope(|scope| {
         let jobs: Vec<_> = seeds
-            .chunks(cfg.games.div_ceil(workers))
+            .chunks(games.div_ceil(workers))
             .map(|chunk| {
                 scope.spawn(move || {
                     chunk

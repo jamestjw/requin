@@ -11,8 +11,8 @@ use crate::{
 };
 
 pub const CLOCK: &str = "2+0.02";
-const PAIRS: usize = 32;
-const SEED: u64 = 2026123105;
+const PAIRS: usize = 128;
+const SEED: u64 = 2027010101;
 const ANCHOR: f64 = 2016.0;
 
 fn estimate(score: f64) -> Option<f64> {

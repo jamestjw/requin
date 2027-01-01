@@ -27,8 +27,13 @@ const INPUT_BIAS: &str = "l0b";
 const OUTPUT_WEIGHTS: &str = "l1w";
 const OUTPUT_BIAS: &str = "l1b";
 
+pub fn default_rate(warm: bool) -> f32 {
+    if warm { 0.0005 } else { 0.001 }
+}
+
 type Trainer = ValueTrainer<optimiser::AdamWOptimiser, Chess768, NoOutputBuckets>;
 
+#[allow(clippy::too_many_arguments)]
 pub fn train(
     dir: &Path,
     positions: usize,
@@ -36,6 +41,7 @@ pub fn train(
     seed: u64,
     parent: Option<&[u8]>,
     outcome_weight: f32,
+    learning_rate: f32,
     probes: &[String],
 ) -> Result<(Vec<u8>, Network)> {
     let data = dir.join("train.bin");
@@ -107,7 +113,7 @@ pub fn train(
             },
         },
         lr_scheduler: lr::DropLR {
-            start: if parent.is_some() { 0.0005 } else { 0.001 },
+            start: learning_rate,
             gamma: 0.2,
             drop: epochs.div_ceil(2),
         },
