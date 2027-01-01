@@ -116,6 +116,39 @@ The remaining target weight comes from the incumbent's search. Each
 `result.json` records the actual settings. Replay also changes across
 attempts, so a promotion alone cannot isolate which setting helped.
 
+## Optional strength trajectory
+
+The `ratings` command reads promoted attempts and runs a separate fixed
+benchmark. It never supplies moves, positions, scores or weights to training.
+Use one output directory per lineage and keep it outside all run directories.
+The reference is [Blunder 5.0.0](https://github.com/algerbrex/blunder/tree/82e4fd405194a69384df574c9ced4bc5cb55fed6).
+Go is only needed to build this external opponent.
+
+```sh
+git clone --depth 1 --branch v5.0.0 https://github.com/algerbrex/blunder.git target/blunder5
+(cd target/blunder5 && go build -o ../reference5 ./blunder)
+nice -n 10 "$small" ratings target/ratings "$fast" target/reference5 target/demo32
+```
+
+Supply additional run directories after the first for continuations with
+non-overlapping generation numbers. Rerunning checks the saved games and
+benchmarks only missing generations, newest first. Keep the same binaries.
+For automatic updates, use `watchexec --watch RUN --filter '**/history.tsv'
+--on-busy-update queue -- COMMAND` with the ratings command above.
+
+Each network plays the same 32 Requin-generated held-out openings in both
+colors at 2 seconds plus 20 ms per move, one game at a time. `trajectory.tsv`
+shows W/D/L, score, an approximate rating, and the standard error of the mean
+opening-pair score in percentage points. A sweep has no finite rating estimate.
+Read `gN/fastchess.log` for match uncertainty. Inspect the PGNs for clock losses.
+
+The rating is `2016 + 400 log10(score / (1 - score))`, using the
+[December 25, 2026 CCRL Blitz list](https://computerchess.org.uk/ccrl/404/rating_list_all.html)
+for the single-threaded 64-bit reference. CCRL uses the equivalent of
+2 minutes plus 1 second per move on an i7-4770K. The local estimate is
+useful for broad trends. It cannot account for clock scaling, hardware,
+opponent style or the opening distribution, and is not an official rating.
+
 ## How promotion works
 
 Both players run the same executable with one thread, a 4 MB hash table, and

@@ -83,6 +83,41 @@ pub fn run(
     pairs: usize,
     attempt: Option<usize>,
 ) -> Result<Report> {
+    play(
+        dir,
+        fastchess,
+        candidate,
+        Opponent::Network(champion, attempt),
+        pairs,
+    )
+}
+
+pub fn benchmark(
+    dir: &Path,
+    fastchess: &Path,
+    network: &Path,
+    reference: &Path,
+    pairs: usize,
+) -> Result<Report> {
+    play(dir, fastchess, network, Opponent::Blunder(reference), pairs)
+}
+
+enum Opponent<'a> {
+    Network(&'a Path, Option<usize>),
+    Blunder(&'a Path),
+}
+
+fn play(
+    dir: &Path,
+    fastchess: &Path,
+    candidate: &Path,
+    opponent: Opponent<'_>,
+    pairs: usize,
+) -> Result<Report> {
+    let (champion, attempt, clock) = match opponent {
+        Opponent::Network(path, attempt) => (path, attempt, CLOCK),
+        Opponent::Blunder(path) => (path, None, crate::ratings::CLOCK),
+    };
     if pairs == 0 || pairs.checked_mul(2).is_none() || attempt == Some(0) {
         return Err("match requires a valid pair count and a nonzero SPRT attempt".into());
     }
@@ -94,17 +129,26 @@ pub fn run(
     for (name, network) in [(CANDIDATE, candidate), (CHAMPION, champion)] {
         let network = network.canonicalize()?;
         let network = network.to_str().ok_or("network path is not UTF-8")?;
+        if name == CHAMPION && matches!(opponent, Opponent::Blunder(_)) {
+            cmd.env("GOMAXPROCS", "1");
+            cmd.args([
+                "-engine",
+                &format!("name={name}"),
+                &format!("cmd={network}"),
+            ]);
+            continue;
+        }
         if network.contains('"') || network.ends_with('\\') || network.chars().any(char::is_control)
         {
             return Err(format!("fastchess cannot quote the network path {network:?}").into());
         }
         cmd.args(["-engine", &format!("name={name}"), &format!("cmd={exe}")]);
         cmd.arg(format!("args=engine \"{network}\""));
+        cmd.arg("option.Threads=1");
     }
     cmd.args([
         "-each",
-        &format!("tc={CLOCK}"),
-        "option.Threads=1",
+        &format!("tc={clock}"),
         "option.Hash=4",
         "-rounds",
         &pairs.to_string(),
@@ -161,6 +205,9 @@ pub fn run(
         .into());
     }
 
+    if matches!(opponent, Opponent::Blunder(_)) {
+        return benchmark_evidence(dir, pairs, &crate::series::digest(candidate)?);
+    }
     evidence(
         dir,
         pairs,
@@ -177,6 +224,35 @@ pub fn evidence(
     candidate: &str,
     champion: &str,
 ) -> Result<Report> {
+    check(
+        dir,
+        pairs,
+        sprt,
+        CLOCK,
+        candidate,
+        &format!("requin NNUE {champion}"),
+    )
+}
+
+pub fn benchmark_evidence(dir: &Path, pairs: usize, candidate: &str) -> Result<Report> {
+    check(
+        dir,
+        pairs,
+        false,
+        crate::ratings::CLOCK,
+        candidate,
+        "Blunder 5.0.0",
+    )
+}
+
+fn check(
+    dir: &Path,
+    pairs: usize,
+    sprt: bool,
+    clock: &str,
+    candidate: &str,
+    opponent: &str,
+) -> Result<Report> {
     let book = fs::read_to_string(dir.join("openings.epd"))?;
     let openings = book
         .lines()
@@ -189,12 +265,13 @@ pub fn evidence(
         BufReader::new(File::open(dir.join(EVENTS))?),
         &openings,
         sprt,
+        clock,
     )
     .map_err(|err| format!("{}: {err}", dir.join(EVENTS).display()))?;
     validate_pgn(
         BufReader::new(File::open(dir.join(PGN))?),
         report.wins + report.draws + report.losses,
-        [candidate, champion],
+        [&format!("requin NNUE {candidate}"), opponent],
     )?;
     Ok(report)
 }
@@ -224,7 +301,12 @@ fn save_stdout(
     Ok(())
 }
 
-fn parse_events(input: impl BufRead, openings: &[impl AsRef<str>], sprt: bool) -> Result<Report> {
+fn parse_events(
+    input: impl BufRead,
+    openings: &[impl AsRef<str>],
+    sprt: bool,
+    clock: &str,
+) -> Result<Report> {
     let mut events = input
         .lines()
         .enumerate()
@@ -291,8 +373,8 @@ fn parse_events(input: impl BufRead, openings: &[impl AsRef<str>], sprt: bool) -
                     || white != expected_white
                     || black != expected_black
                     || !opening.is_empty()
-                    || white_tc != CLOCK
-                    || black_tc != CLOCK
+                    || white_tc != clock
+                    || black_tc != clock
                     || !openings.get(pair_index).is_some_and(|epd| {
                         epd.as_ref()
                             .split_ascii_whitespace()
@@ -408,11 +490,8 @@ fn validate_pgn(pgn: impl BufRead, games: usize, fingerprints: [&str; 2]) -> Res
         let white = (n - 1) % 2;
         [
             format!("[GameId \"{n}\"]"),
-            format!("[EngineWhiteName \"requin NNUE {}\"]", fingerprints[white]),
-            format!(
-                "[EngineBlackName \"requin NNUE {}\"]",
-                fingerprints[1 - white]
-            ),
+            format!("[EngineWhiteName \"{}\"]", fingerprints[white]),
+            format!("[EngineBlackName \"{}\"]", fingerprints[1 - white]),
         ]
     });
     for line in pgn.lines() {
@@ -484,7 +563,7 @@ mod tests {
             .map(Value::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        parse_events(text.as_bytes(), &OPENINGS, sprt)
+        parse_events(text.as_bytes(), &OPENINGS, sprt, CLOCK)
     }
 
     #[test]
@@ -578,9 +657,10 @@ mod tests {
     #[test]
     fn requires_each_reported_game_in_the_pgn() {
         let pgn = b"[GameId \"1\"]\n[EngineWhiteName \"requin NNUE a\"]\n[EngineBlackName \"requin NNUE b\"]\n";
-        assert!(validate_pgn(&pgn[..], 1, ["a", "b"]).is_ok());
-        assert!(validate_pgn(&pgn[..], 2, ["a", "b"]).is_err());
-        assert!(validate_pgn(&pgn[..], 1, ["b", "a"]).is_err());
+        let names = ["requin NNUE a", "requin NNUE b"];
+        assert!(validate_pgn(&pgn[..], 1, names).is_ok());
+        assert!(validate_pgn(&pgn[..], 2, names).is_err());
+        assert!(validate_pgn(&pgn[..], 1, [names[1], names[0]]).is_err());
     }
 
     #[test]

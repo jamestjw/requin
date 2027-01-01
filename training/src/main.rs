@@ -1,6 +1,7 @@
 mod fit;
 mod matches;
 mod play;
+mod ratings;
 mod series;
 
 use std::fs;
@@ -39,12 +40,16 @@ const USAGE: &str = "Usage:
   requin-training until RUN FASTCHESS UNIX_SECONDS
   requin-training verify RUN FASTCHESS PAIRS SEED
   requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS PAIRS SEED
+  requin-training ratings OUT FASTCHESS BLUNDER5 RUN [RUN...]
   requin-training engine NETWORK";
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut deadline = u64::MAX;
     let (mut series, limit) = match args.as_slice() {
+        [cmd, out, fast, reference, runs @ ..] if cmd == "ratings" && !runs.is_empty() => {
+            return ratings::run(Path::new(out), Path::new(fast), Path::new(reference), runs);
+        }
         [cmd, root, fast, end] if cmd == "until" => {
             deadline = end.parse()?;
             (Series::open(root, fast, None)?, usize::MAX)
