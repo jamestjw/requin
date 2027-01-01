@@ -167,7 +167,7 @@ and `lab generate` accepts such a file as its last argument.
 
 | Variety field | Meaning | Default |
 |---|---|---|
-|`shuffled`|Share of games from Chess960-style back ranks, shuffled separately for each side, without castling|0|
+|`shuffled`|Share of games from Chess960-style back ranks, shuffled separately for each side|0|
 |`plies`|Fewest and most random opening plies|8, 8|
 |`balance_cp`|Skip openings first scored further from equal than this|Off|
 |`decided_cp`, `decided_plies`|Award the game after this many consecutive searches give the same side this lead|Off, 8|

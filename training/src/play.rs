@@ -38,7 +38,7 @@ const PIECES_PER_SIDE: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Variety {
-    /// Share of games that start from independently shuffled back ranks without castling.
+    /// Share of games that start from independently shuffled back ranks, as in double Chess960.
     pub shuffled: f64,
     /// Fewest and most random opening plies.
     pub plies: [usize; 2],
@@ -90,7 +90,7 @@ impl Variety {
 fn shuffled_start(rng: &mut StdRng) -> String {
     let [black, white] = [(); 2].map(|()| back_rank(rng));
     format!(
-        "{black}/pppppppp/8/8/8/8/PPPPPPPP/{} w - - 0 1",
+        "{black}/pppppppp/8/8/8/8/PPPPPPPP/{} w KQkq - 0 1",
         white.to_uppercase()
     )
 }
@@ -155,8 +155,13 @@ impl Opening {
         };
         let mut advance = |chess: &mut Chess| {
             let mv = random_move(&pos, rng)?;
-            let replay = mv
-                .to_string()
+            // King takes rook is unambiguous from any back rank.
+            let text = if mv.is_castling() {
+                format!("{}{}", mv.src(), mv.dst())
+            } else {
+                mv.to_string()
+            };
+            let replay = text
                 .parse::<UciMove>()
                 .expect("Requin moves use UCI notation")
                 .to_move(chess)
@@ -168,7 +173,7 @@ impl Opening {
         let mut before = start.map_or_else(Chess::default, |fen| {
             fen.parse::<Fen>()
                 .expect("shuffled starts are valid FEN")
-                .into_position(CastlingMode::Standard)
+                .into_position(CastlingMode::Chess960)
                 .expect("shuffled starts are legal")
         });
         for _ in 1..plies {
@@ -471,6 +476,7 @@ mod tests {
         let starts: HashSet<_> = (0..200).map(|_| shuffled_start(&mut rng)).collect();
         assert!(starts.len() > 190);
         for fen in &starts {
+            assert!(Position::from_fen(fen).unwrap().0.has_castling_rights());
             let opening = Opening::random(Some(fen), 7, &mut rng);
             assert!(opening.is_none_or(|o| o.end.turn() == Color::Black));
             let rank = fen.split('/').next().unwrap();
@@ -478,6 +484,26 @@ mod tests {
             assert!(rank.find('r').unwrap() < king && king < rank.rfind('r').unwrap());
             assert_eq!((rank.find('b').unwrap() + rank.rfind('b').unwrap()) % 2, 1);
         }
+    }
+
+    #[test]
+    fn shuffled_openings_agree_with_shakmaty_through_castling() {
+        let mut rng = StdRng::seed_from_u64(11);
+        let mut castled = 0;
+        for _ in 0..3000 {
+            let start = shuffled_start(&mut rng);
+            let Some(opening) = Opening::random(Some(&start), 11, &mut rng) else {
+                continue;
+            };
+            let pos = &opening.root.0;
+            let board = opening.end.board();
+            assert_eq!(pos.occupied().0, board.occupied().0);
+            assert_eq!(pos.kind(PieceType::King).0, board.kings().0);
+            assert_eq!(pos.kind(PieceType::Rook).0, board.rooks().0);
+            assert_eq!(movegen::legal(pos).len(), opening.end.legal_moves().len());
+            castled += usize::from(!opening.end.castles().has_color(Color::White));
+        }
+        assert!(castled > 100);
     }
 
     #[test]
