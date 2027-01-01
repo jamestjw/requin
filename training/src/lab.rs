@@ -178,10 +178,7 @@ fn fit(
         _ => Some(fs::read(parent)?),
     };
     let actor = match &parent {
-        Some(bytes) if bytes.len() == crate::zero().len() => {
-            Some(Network::decode(bytes)?.fingerprint().to_owned())
-        }
-        Some(_) => return Err("the parent and trainer widths differ".into()),
+        Some(bytes) => Some(Network::decode(bytes)?.fingerprint().to_owned()),
         None => None,
     };
     let mut rng = StdRng::seed_from_u64(seed);

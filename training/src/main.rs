@@ -21,8 +21,11 @@ const QA: i16 = 512;
 const QB: i32 = 4096;
 const SCALE: i32 = 200;
 
-fn encode(body: &[u8]) -> Vec<u8> {
-    let mut bytes = b"OXNNUE02".to_vec();
+const BUCKETS: usize = 8;
+const HEADER: usize = 28;
+
+fn encode(version: &[u8; 8], body: &[u8]) -> Vec<u8> {
+    let mut bytes = version.to_vec();
     for field in [768, WIDTH as i32, i32::from(QA), QB, SCALE] {
         bytes.extend(field.to_le_bytes());
     }
@@ -31,7 +34,7 @@ fn encode(body: &[u8]) -> Vec<u8> {
 }
 
 fn zero() -> Vec<u8> {
-    encode(&vec![0; 2 * WIDTH * (768 + 1 + 2) + 4])
+    encode(b"OXNNUE02", &vec![0; 2 * WIDTH * (768 + 1 + 2) + 4])
 }
 
 const USAGE: &str = "Usage:

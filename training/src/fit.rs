@@ -2,16 +2,18 @@ use std::{fs, path::Path};
 
 use bullet_lib::{
     acyclib::graph::{like::GraphLike, save::GraphWeights},
-    game::inputs::{Chess768, SparseInputType},
+    game::{
+        formats::bulletformat::ChessBoard,
+        inputs::{Chess768, SparseInputType},
+        outputs::OutputBuckets,
+    },
     nn::{Affine, InitSettings, Shape, optimiser},
     trainer::{
         save::SavedFormat,
         schedule::{TrainingSchedule, TrainingSteps, lr, wdl},
         settings::LocalSettings,
     },
-    value::{
-        NoOutputBuckets, ValueTrainer, ValueTrainerBuilder, loader::DirectSequentialDataLoader,
-    },
+    value::{ValueTrainer, ValueTrainerBuilder, loader::DirectSequentialDataLoader},
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use requin::{
@@ -20,7 +22,7 @@ use requin::{
     types::PieceType,
 };
 
-use crate::{QA, QB, Result, SCALE, WIDTH, encode};
+use crate::{BUCKETS, HEADER, QA, QB, Result, SCALE, WIDTH, encode};
 
 const INPUT_WEIGHTS: &str = "l0w";
 const INPUT_BIAS: &str = "l0b";
@@ -31,7 +33,20 @@ pub fn default_rate(warm: bool) -> f32 {
     if warm { 0.0005 } else { 0.001 }
 }
 
-type Trainer = ValueTrainer<optimiser::AdamWOptimiser, Chess768, NoOutputBuckets>;
+/// Matches the engine's choice of output weights for an `OXNNUE03` network.
+#[derive(Clone, Copy, Default)]
+struct PieceBuckets;
+
+impl OutputBuckets<ChessBoard> for PieceBuckets {
+    const BUCKETS: usize = BUCKETS;
+
+    fn bucket(&self, board: &ChessBoard) -> u8 {
+        let pieces = board.occ().count_ones() as usize;
+        (pieces.saturating_sub(6) * BUCKETS / 27) as u8
+    }
+}
+
+type Trainer = ValueTrainer<optimiser::AdamWOptimiser, Chess768, PieceBuckets>;
 
 #[allow(clippy::too_many_arguments)]
 pub fn train(
@@ -57,7 +72,8 @@ pub fn train(
         SavedFormat::id(INPUT_BIAS).round().quantise::<i16>(QA),
         SavedFormat::id(OUTPUT_WEIGHTS)
             .round()
-            .quantise::<i16>(QB as i16),
+            .quantise::<i16>(QB as i16)
+            .transpose(),
         SavedFormat::id(OUTPUT_BIAS)
             .round()
             .quantise::<i32>(i32::from(QA) * QB),
@@ -65,11 +81,12 @@ pub fn train(
     let mut trainer = ValueTrainerBuilder::default()
         .dual_perspective()
         .inputs(Chess768)
+        .output_buckets(PieceBuckets)
         .optimiser(optimiser::AdamW)
         .use_threads(1)
         .save_format(&format)
         .loss_fn(|output, target| output.sigmoid().squared_error(target))
-        .build(|builder, stm, ntm| {
+        .build(|builder, stm, ntm, buckets| {
             let input = Affine {
                 weights: builder.new_weights(
                     INPUT_WEIGHTS,
@@ -81,17 +98,23 @@ pub fn train(
             let output = Affine {
                 weights: builder.new_weights(
                     OUTPUT_WEIGHTS,
-                    Shape::new(1, 2 * WIDTH),
+                    Shape::new(BUCKETS, 2 * WIDTH),
                     InitSettings::Zeroed,
                 ),
-                bias: builder.new_weights(OUTPUT_BIAS, Shape::new(1, 1), InitSettings::Zeroed),
+                bias: builder.new_weights(
+                    OUTPUT_BIAS,
+                    Shape::new(BUCKETS, 1),
+                    InitSettings::Zeroed,
+                ),
             };
-            output.forward(
-                input
-                    .forward(stm)
-                    .screlu()
-                    .concat(input.forward(ntm).screlu()),
-            )
+            output
+                .forward(
+                    input
+                        .forward(stm)
+                        .screlu()
+                        .concat(input.forward(ntm).screlu()),
+                )
+                .select(buckets)
         });
     initialise(&mut trainer, seed, parent)?;
 
@@ -132,15 +155,53 @@ pub fn train(
     for tensor in format {
         body.extend(tensor.write_to_byte_buffer(&weights)?);
     }
-    let bytes = encode(&body);
+    let bytes = encode(b"OXNNUE03", &body);
     let net = Network::decode(&bytes)?;
     verify_parity(&mut trainer, &net, probes)?;
     Ok((bytes, net))
 }
 
+/// Tensors of a saved network in Bullet's layout. A network with one output set starts
+/// every bucket from that set.
+fn load(bytes: &[u8]) -> Result<[Vec<f32>; 4]> {
+    let buckets = match bytes.get(..8) {
+        Some(b"OXNNUE02") => 1,
+        Some(b"OXNNUE03") => BUCKETS,
+        _ => return Err("unsupported parent network".into()),
+    };
+    let body = &bytes[HEADER..];
+    let inputs = 768 * WIDTH;
+    if body.len() != 2 * (inputs + WIDTH + 2 * WIDTH * buckets) + 4 * buckets {
+        return Err("the parent and trainer widths differ".into());
+    }
+    let (weights, biases) = body.split_at(body.len() - 4 * buckets);
+    let weights: Vec<f32> = weights
+        .chunks_exact(2)
+        .map(|v| f32::from(i16::from_le_bytes([v[0], v[1]])))
+        .collect();
+    let scaled = |values: &[f32], scale: f32| values.iter().map(|v| v / scale).collect();
+    let (hidden, output) = weights.split_at(inputs + WIDTH);
+    let row = |bucket: usize| bucket % buckets;
+    Ok([
+        scaled(&hidden[..inputs], f32::from(QA)),
+        scaled(&hidden[inputs..], f32::from(QA)),
+        (0..2 * WIDTH)
+            .flat_map(|column| (0..BUCKETS).map(move |b| row(b) * 2 * WIDTH + column))
+            .map(|i| output[i] / QB as f32)
+            .collect(),
+        (0..BUCKETS)
+            .map(|b| {
+                let at = 4 * row(b);
+                let bias = i32::from_le_bytes(biases[at..at + 4].try_into().unwrap());
+                bias as f32 / (i32::from(QA) * QB) as f32
+            })
+            .collect(),
+    ])
+}
+
 fn initialise(trainer: &mut Trainer, seed: u64, parent: Option<&[u8]>) -> Result<()> {
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut body = parent.map(|bytes| &bytes[28..]);
+    let mut saved = parent.map(load).transpose()?.map(IntoIterator::into_iter);
     for (id, centre, radius) in [
         (INPUT_WEIGHTS, 0.0, 0.08),
         (INPUT_BIAS, 0.1, 0.0),
@@ -149,23 +210,18 @@ fn initialise(trainer: &mut Trainer, seed: u64, parent: Option<&[u8]>) -> Result
     ] {
         let tensor = trainer.optimiser.graph.get_weights(id);
         let len = tensor.single_size();
-        let values: Vec<f32> = if let Some(bytes) = &mut body {
-            if id == OUTPUT_BIAS {
-                vec![i32::from_le_bytes((*bytes).try_into()?) as f32 / (i32::from(QA) * QB) as f32]
-            } else {
-                let scale = if id == OUTPUT_WEIGHTS {
-                    QB as f32
-                } else {
-                    QA as f32
-                };
-                let (data, rest) = bytes.split_at(2 * len);
-                *bytes = rest;
-                data.chunks_exact(2)
-                    .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / scale)
-                    .collect()
-            }
+        let values: Vec<f32> = if let Some(saved) = &mut saved {
+            saved.next().expect("a network has four tensors")
         } else if radius == 0.0 {
             vec![centre; len]
+        } else if id == OUTPUT_WEIGHTS {
+            // Identical buckets at the start, so they only part where the data differs.
+            let one: Vec<f32> = (0..len / BUCKETS)
+                .map(|_| rng.random_range(centre - radius..centre + radius))
+                .collect();
+            one.into_iter()
+                .flat_map(|v| std::iter::repeat_n(v, BUCKETS))
+                .collect()
         } else {
             (0..len)
                 .map(|_| rng.random_range(centre - radius..centre + radius))
@@ -205,4 +261,47 @@ fn verify_parity(trainer: &mut Trainer, net: &Network, probes: &[String]) -> Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_agree_with_the_engine() {
+        // Each bucket answers with a different constant, through its bias alone.
+        let mut body = vec![0; 2 * WIDTH * (768 + 1 + 2 * BUCKETS)];
+        for bucket in 0..BUCKETS as i32 {
+            body.extend(((bucket + 1) * i32::from(QA) * QB / 10).to_le_bytes());
+        }
+        let net = Network::decode(&encode(b"OXNNUE03", &body)).unwrap();
+        for pawns in 0..=30usize {
+            let mut squares = ["........"; 8].map(|row| row.as_bytes().to_vec());
+            squares[0][4] = b'k';
+            squares[7][4] = b'K';
+            for pawn in 0..pawns {
+                squares[1 + pawn / 8][pawn % 8] = b'n';
+            }
+            let fen: Vec<String> = squares
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|&c| match c {
+                            b'.' => '1',
+                            c => c as char,
+                        })
+                        .collect()
+                })
+                .collect();
+            let fen = format!("{} w - - 0 1", fen.join("/"));
+            let board: ChessBoard = format!("{fen} | 0 | 0.5").parse().unwrap();
+            let Ok((pos, _)) = Position::from_fen(&fen) else {
+                continue;
+            };
+            let raw = Accumulators::new(&net, &pos).evaluate(0, &pos);
+            let cp = raw as f32 * 100.0 / PieceType::Pawn.value() as f32;
+            let bucket = (cp / 20.0).round() as u8 - 1;
+            assert_eq!(bucket, PieceBuckets.bucket(&board), "{pawns} extra pieces");
+        }
+    }
 }
