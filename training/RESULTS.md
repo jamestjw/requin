@@ -63,7 +63,7 @@ with its bundled network, built with `cargo +1.95.0 build --release --locked`.
 All matches used the same 32 generated openings (seed 2026123105), both
 colors, 2 seconds plus 20 ms per move, one thread and 4 MB of hash.
 No tablebases or external books were enabled. These games are evaluation
-only. The [ratings protocol](README.md#optional-strength-trajectory)
+only. The [ratings protocol](README.md#estimate-strength-against-other-engines)
 uses the December 25, 2026 CCRL Blitz list as a reference.
 
 | Player | Opponent | Listed Elo | W/D/L | Score | Local estimate |
@@ -109,7 +109,7 @@ side-to-move piece placements within each batch ranged from 1.59% to
 from 6.60% to 14.43%. Of the seven scales tested, 200 minimized squared
 outcome error on four batches and 300 on the fifth.
 
-On attempt 5, the [filter test](README.md#audit-saved-self-play-data)
+On attempt 5, a filter test (since replaced by the `lab` commands)
 reproduced the original control exactly and reduced the training set
 from 32,416 to 29,150 records. At 1+0.01, seed 991205, the filtered
 student scored 23 wins, 20 draws and 21 losses (51.56%, +11 ± 63 Elo).

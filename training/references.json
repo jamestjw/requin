@@ -1,0 +1,8 @@
+[
+  {"name": "Blunder 5.0.0", "elo": 2016, "file": "blunder5"},
+  {"name": "Blunder 6.1.0", "elo": 2105, "file": "blunder61"},
+  {"name": "Blunder 7.1.0", "elo": 2387, "file": "blunder71"},
+  {"name": "Weiss 1.0", "elo": 2896, "file": "weiss10"},
+  {"name": "Weiss 2.0", "elo": 3319, "file": "weiss20"},
+  {"name": "Stockfish 11", "elo": 3564, "file": "stockfish11"}
+]

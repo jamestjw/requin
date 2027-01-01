@@ -106,11 +106,7 @@ pub fn train(
             end_superbatch: epochs,
         },
         wdl_scheduler: wdl::ConstantWDL {
-            value: if parent.is_some() {
-                outcome_weight
-            } else {
-                1.0
-            },
+            value: outcome_weight,
         },
         lr_scheduler: lr::DropLR {
             start: learning_rate,

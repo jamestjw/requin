@@ -42,12 +42,12 @@ const USAGE: &str = "Usage:
   requin-training until RUN FASTCHESS UNIX_SECONDS
   requin-training verify RUN FASTCHESS PAIRS SEED
   requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS PAIRS SEED
-  requin-training ratings OUT FASTCHESS BLUNDER5 RUN [RUN...]
-  requin-training filter-test RUN ATTEMPT OUT FASTCHESS PAIRS SEED
-  requin-training lab generate NETWORK OUT.bin GAMES MOVE_MS WORKERS SEED
-  requin-training lab fit PARENT OUT EPOCHS RATE OUTCOME_WEIGHT EXTREME_KEEP SEED DATA.bin [DATA.bin...]
+  requin-training rate NETWORK OUT FASTCHESS REFERENCE_DIR PAIRS CONCURRENCY SEED NAME [NAME...]
+  requin-training lab generate NETWORK OUT_DIR SHARDS GAMES MOVE_MS WORKERS SEED
+  requin-training lab fit PARENT|new OUT EPOCHS RATE OUTCOME_WEIGHT EXTREME_KEEP SEED DATA.bin [DATA.bin...]
   requin-training lab loss DATA.bin NETWORK [NETWORK...]
-  requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED
+  requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED CONCURRENCY
+  requin-training lab gate CANDIDATE CHAMPION OUT FASTCHESS PAIRS SEED CONCURRENCY
   requin-training engine NETWORK";
 
 fn main() -> Result<()> {
@@ -63,18 +63,26 @@ fn main() -> Result<()> {
             return Ok(());
         }
         [cmd, rest @ ..] if cmd == "lab" => return lab::run(rest),
-        [cmd, run, n, out, fast, pairs, seed] if cmd == "filter-test" => {
-            return series::filter_test(
-                Path::new(run),
-                n.parse()?,
+        [
+            cmd,
+            net,
+            out,
+            fast,
+            binaries,
+            pairs,
+            concurrency,
+            seed,
+            names @ ..,
+        ] if cmd == "rate" && !names.is_empty() => {
+            return ratings::run(
+                Path::new(net),
                 Path::new(out),
                 Path::new(fast),
-                pairs.parse()?,
+                Path::new(binaries),
+                [pairs.parse()?, concurrency.parse()?],
                 seed.parse()?,
+                names,
             );
-        }
-        [cmd, out, fast, reference, runs @ ..] if cmd == "ratings" && !runs.is_empty() => {
-            return ratings::run(Path::new(out), Path::new(fast), Path::new(reference), runs);
         }
         [cmd, root, fast, end] if cmd == "until" => {
             deadline = end.parse()?;
@@ -169,6 +177,9 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         .min(3);
     let parent = (cfg.continues() || series.generation() > 0).then_some(bytes.as_slice());
     let mut rate = fit::default_rate(parent.is_some());
+    if parent.is_none() {
+        outcome_weight = 1.0;
+    }
     if let Some(recipe) = &cfg.recipe {
         (move_ms, epochs, workers) = (cfg.move_ms, cfg.epochs, recipe.workers);
         (outcome_weight, rate) = (recipe.outcome_weight, recipe.rate);
@@ -247,11 +258,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         id: n,
         move_ms,
         epochs,
-        outcome_weight: if parent.is_some() {
-            outcome_weight
-        } else {
-            1.0
-        },
+        outcome_weight,
         actor: net.fingerprint().into(),
         candidate: student.fingerprint().into(),
         results,

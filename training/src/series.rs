@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{SeedableRng, rngs::StdRng};
 use requin::nnue::Network;
 use serde::{Deserialize, Serialize};
 
@@ -427,107 +427,6 @@ pub fn compare(
         "same_data": training[0] == training[1], "training": training,
         "networks": fingerprints, "fastchess": runner, "openings": digest(&book)?,
         "executable": digest(&std::env::current_exe()?)?,
-    });
-    fs::write(
-        out.join("comparison.json"),
-        serde_json::to_vec_pretty(&summary)?,
-    )?;
-    println!("{summary}");
-    Ok(())
-}
-
-pub fn filter_test(
-    root: &Path,
-    n: usize,
-    out: &Path,
-    fast: &Path,
-    pairs: usize,
-    seed: u64,
-) -> Result<()> {
-    use bullet_lib::game::formats::bulletformat::ChessBoard;
-    let run: Run = serde_json::from_slice(&fs::read(root.join("run.json"))?)?;
-    if pairs < 256 || n == 0 || run.fastchess != digest(fast)? {
-        return Err(crate::USAGE.into());
-    }
-    let dir = root.join(format!("attempt-{n:05}"));
-    let a: Attempt = serde_json::from_slice(&fs::read(dir.join("result.json"))?)?;
-    if a.id != n || a.epochs == 0 || a.actor == Network::decode(&zero())?.fingerprint() {
-        return Err("expected a timed, warm-started attempt".into());
-    }
-    let mut actor = root.join("initial.nnue");
-    let mut used = HashSet::new();
-    for book in std::iter::once(root.join("baseline.epd"))
-        .chain((1..=n).map(|i| root.join(format!("attempt-{i:05}/openings.epd"))))
-    {
-        used.extend(fs::read_to_string(book)?.lines().map(str::to_owned));
-    }
-    for i in (1..n).rev() {
-        let prior = root.join(format!("attempt-{i:05}"));
-        let result: Attempt = serde_json::from_slice(&fs::read(prior.join("result.json"))?)?;
-        if result.gate.verdict == Verdict::Promote {
-            actor = prior.join("candidate.nnue");
-            break;
-        }
-    }
-    let parent = fs::read(actor)?;
-    if parent.len() != zero().len() || Network::decode(&parent)?.fingerprint() != a.actor {
-        return Err("actor or trainer width mismatch".into());
-    }
-    let data = fs::read(dir.join("train.bin"))?;
-    let (rows, []) = data.as_chunks::<{ size_of::<ChessBoard>() }>() else {
-        return Err("partial training record".into());
-    };
-    if rows.len() != a.positions || rows.is_empty() {
-        return Err("unexpected training set size".into());
-    }
-    fs::create_dir(out)?;
-    let out = out.canonicalize()?;
-    let book = out.join("openings.epd");
-    let probes = play::openings(&book, pairs, &mut StdRng::seed_from_u64(seed))?;
-    if fs::read_to_string(book)?.lines().any(|s| used.contains(s)) {
-        return Err("overlapping openings; choose a different seed".into());
-    }
-    let train = |name: &str, bytes: &[u8]| -> Result<_> {
-        let path = out.join(name);
-        fs::create_dir(&path)?;
-        fs::write(path.join("train.bin"), bytes)?;
-        let (weights, net) = crate::fit::train(
-            &path,
-            bytes.len() / size_of::<ChessBoard>(),
-            a.epochs,
-            seed,
-            Some(&parent),
-            a.outcome_weight,
-            crate::fit::default_rate(true),
-            &probes,
-        )?;
-        let file = path.join("candidate.nnue");
-        fs::write(&file, weights)?;
-        Ok((file, net.fingerprint().to_owned()))
-    };
-    let (control, original) = train("control", &data)?;
-    if original != a.candidate {
-        return Err("control failed to reproduce the recorded candidate".into());
-    }
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut kept = Vec::with_capacity(data.len());
-    let offset = std::mem::offset_of!(ChessBoard, score);
-    for row in rows {
-        let cp = i16::from_ne_bytes([row[offset], row[offset + 1]]);
-        if cp.unsigned_abs() < 1000 || rng.random_ratio(3, 10) {
-            kept.extend_from_slice(row);
-        }
-    }
-    if kept.is_empty() || kept.len() == data.len() {
-        return Err("filter produced no comparison".into());
-    }
-    let (filtered, hash) = train("filtered", &kept)?;
-    let report = crate::matches::run(&out, fast, &filtered, &control, pairs, None, 1)?;
-    let summary = serde_json::json!({
-        "attempt":n, "actor":a.actor, "control":original, "filtered":hash,
-        "before":rows.len(), "after":kept.len()/size_of::<ChessBoard>(),
-        "seed":seed,"clock":crate::matches::CLOCK,"pairs":pairs,
-        "filtered_score_pct":score(&report),"match":report,
     });
     fs::write(
         out.join("comparison.json"),

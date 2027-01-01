@@ -121,7 +121,6 @@ attempts, so a promotion alone cannot isolate which setting helped.
 ```sh
 cargo +1.95.0 run --release --locked --manifest-path training/Cargo.toml \
   --example audit -- target/timed
-"$small" filter-test target/timed 5 target/filter-a5 "$fast" 32 991205
 ```
 
 `audit` verifies each completed attempt's `fresh.bin` against its recorded
@@ -132,47 +131,67 @@ side (excluding zero scores). `brierK` is the mean squared error between
 These are descriptive, position-weighted measures. Positions from one game
 share its outcome, and the data is not a separate validation set.
 
-`filter-test` takes a timed run, warm-started attempt number, new output
-directory, fastchess path, pair count and seed. It retrains the original
-candidate from the archived training file and requires the original network
-fingerprint before playing. A second student retains all records below
-1,000 absolute centipawns and randomly keeps 30% of the rest. Both use
-the same parent, outcome weight and epoch count. Bullet adjusts the batch
-size to the record count. The fixed match scores the filtered student
-against the control and cannot change the run.
+## Run a large-batch series
 
-## Optional strength trajectory
-
-The `ratings` command reads promoted attempts and runs a separate fixed
-benchmark. It never supplies moves, positions, scores or weights to training.
-Use one output directory per lineage and keep it outside all run directories.
-The reference is [Blunder 5.0.0](https://github.com/algerbrex/blunder/tree/82e4fd405194a69384df574c9ced4bc5cb55fed6).
-Go is only needed to build this external opponent.
+A JSON recipe fixes the settings for every attempt and names the starting
+network by its BLAKE2b-256 fingerprint. `overnight.sh` freezes the binaries into
+the run directory, starts the series, and stops after the given time.
+Call it again with only the first two arguments to resume.
 
 ```sh
-git clone --depth 1 --branch v5.0.0 https://github.com/algerbrex/blunder.git target/blunder5
-(cd target/blunder5 && go build -o ../reference5 ./blunder)
-nice -n 10 "$small" ratings target/ratings "$fast" target/reference5 target/demo32
+nohup training/overnight.sh target/bulk "$end_unix_seconds" \
+  "$small" "$fast" generation14.nnue training/recipes/bulk32-g14.json &
 ```
 
-Supply additional run directories after the first for continuations with
-non-overlapping generation numbers. Rerunning checks the saved games and
-benchmarks only missing generations, newest first. Keep the same binaries.
-For automatic updates, use `watchexec --watch RUN --filter '**/history.tsv'
---on-busy-update queue -- COMMAND` with the ratings command above.
+| Field | Meaning |
+|---|---|
+|`games`, `move_ms`|Self-play games per attempt and wall-clock time per move|
+|`epochs`, `rate`|Passes over the data and the starting learning rate|
+|`outcome_weight`|Share of the target from the game result. The rest is the search score|
+|`extreme_keep`|Share kept of positions scored at least 1,000 cp from equal|
+|`replay`|Earlier attempts whose fresh data is added, from any champion|
+|`workers`, `concurrency`|Parallel self-play games and parallel match games|
 
-Each network plays the same 32 Requin-generated held-out openings in both
-colors at 2 seconds plus 20 ms per move, one game at a time. `trajectory.tsv`
-shows W/D/L, score, an approximate rating, and the standard error of the mean
-opening-pair score in percentage points. A sweep has no finite rating estimate.
-Read `gN/fastchess.log` for match uncertainty. Inspect the PGNs for clock losses.
+Concurrent promotion games may interleave. The checker still verifies every
+game and scores complete pairs only, so games cut off by an SPRT decision
+do not count.
 
-The rating is `2016 + 400 log10(score / (1 - score))`, using the
-[December 25, 2026 CCRL Blitz list](https://computerchess.org.uk/ccrl/404/rating_list_all.html)
-for the single-threaded 64-bit reference. CCRL uses the equivalent of
-2 minutes plus 1 second per move on an i7-4770K. The local estimate is
-useful for broad trends. It cannot account for clock scaling, hardware,
-opponent style or the opening distribution, and is not an official rating.
+## Compare recipes
+
+The `lab` commands run beside a series and never change it.
+
+```sh
+"$small" lab generate champion.nnue target/data 9 1024 4 4 7000000
+"$small" lab fit champion.nnue target/a 20 0.0015 0.05 1.0 21 target/data/00[1-8].bin
+"$small" lab loss target/data/000.bin champion.nnue target/a/candidate.nnue
+"$small" lab match target/a/candidate.nnue champion.nnue target/a-match "$fast" 512 101 4
+```
+
+`generate` writes shards of complete games, so a whole shard can be held out.
+`fit` takes epochs, learning rate, outcome weight, extreme-score share and seed.
+Use `new` as the parent for fresh weights. `loss` reports squared error against
+the game result, the search score and their average. Use it to discard weak
+recipes, then decide with `match`, which reports Elo and a 95% interval over
+opening pairs. Use at least 512 pairs to choose between recipes. `gate` takes
+the same arguments and runs the first-attempt SPRT.
+
+## Estimate strength against other engines
+
+`rate` plays engines listed in [references.json](references.json) with their
+ratings from the [December 25, 2026 CCRL Blitz list](https://computerchess.org.uk/ccrl/404/rating_list_all.html).
+It never supplies moves, positions, scores or weights to training.
+Build the references yourself and name the binaries after the `file` entries.
+
+```sh
+"$small" rate champion.nnue target/rate "$fast" target/references 256 2 2027010101 \
+  "Blunder 7.1.0" "Weiss 1.0"
+```
+
+Games use Requin-generated held-out openings in both colors at 2 seconds plus
+20 ms per move. The rating is `reference + 400 log10(score / (1 - score))`.
+Its interval covers match noise only. CCRL uses 2 minutes plus 1 second on an
+i7-4770K, so clock, hardware, opponent and opening effects come on top. Use
+references that score between about 20% and 80%.
 
 ## How promotion works
 

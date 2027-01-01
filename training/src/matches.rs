@@ -100,21 +100,24 @@ pub fn benchmark(
     fastchess: &Path,
     network: &Path,
     reference: &Path,
+    name: &str,
     pairs: usize,
+    concurrency: usize,
 ) -> Result<Report> {
     play(
         dir,
         fastchess,
         network,
-        Opponent::Blunder(reference),
+        Opponent::Reference(reference, name),
         pairs,
-        1,
+        concurrency,
     )
 }
 
+#[derive(Clone, Copy)]
 enum Opponent<'a> {
     Network(&'a Path, Option<usize>),
-    Blunder(&'a Path),
+    Reference(&'a Path, &'a str),
 }
 
 fn play(
@@ -127,7 +130,7 @@ fn play(
 ) -> Result<Report> {
     let (champion, attempt, clock) = match opponent {
         Opponent::Network(path, attempt) => (path, attempt, CLOCK),
-        Opponent::Blunder(path) => (path, None, crate::ratings::CLOCK),
+        Opponent::Reference(path, _) => (path, None, crate::ratings::CLOCK),
     };
     if pairs == 0 || concurrency == 0 || pairs.checked_mul(2).is_none() || attempt == Some(0) {
         return Err("match requires a valid pair count and a nonzero SPRT attempt".into());
@@ -140,7 +143,7 @@ fn play(
     for (name, network) in [(CANDIDATE, candidate), (CHAMPION, champion)] {
         let network = network.canonicalize()?;
         let network = network.to_str().ok_or("network path is not UTF-8")?;
-        if name == CHAMPION && matches!(opponent, Opponent::Blunder(_)) {
+        if name == CHAMPION && matches!(opponent, Opponent::Reference(..)) {
             cmd.env("GOMAXPROCS", "1");
             cmd.args([
                 "-engine",
@@ -216,8 +219,9 @@ fn play(
         .into());
     }
 
-    if matches!(opponent, Opponent::Blunder(_)) {
-        return benchmark_evidence(dir, pairs, &crate::series::digest(candidate)?);
+    if let Opponent::Reference(_, name) = opponent {
+        let candidate = crate::series::digest(candidate)?;
+        return check(dir, pairs, false, crate::ratings::CLOCK, &candidate, name);
     }
     evidence(
         dir,
@@ -242,17 +246,6 @@ pub fn evidence(
         CLOCK,
         candidate,
         &format!("requin NNUE {champion}"),
-    )
-}
-
-pub fn benchmark_evidence(dir: &Path, pairs: usize, candidate: &str) -> Result<Report> {
-    check(
-        dir,
-        pairs,
-        false,
-        crate::ratings::CLOCK,
-        candidate,
-        "Blunder 5.0.0",
     )
 }
 

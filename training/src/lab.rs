@@ -11,15 +11,16 @@ use requin::{
 };
 use serde_json::json;
 
-use crate::{Result, SCALE, fit, matches, play, series};
+use crate::{Result, SCALE, fit, matches, play, ratings::Margin, series};
 
 const RECORD: usize = size_of::<ChessBoard>();
 
 pub fn run(args: &[String]) -> Result<()> {
     match args {
-        [cmd, net, out, games, ms, workers, seed] if cmd == "generate" => generate(
+        [cmd, net, out, shards, games, ms, workers, seed] if cmd == "generate" => generate(
             Path::new(net),
             Path::new(out),
+            shards.parse()?,
             games.parse()?,
             ms.parse()?,
             workers.parse()?,
@@ -46,39 +47,64 @@ pub fn run(args: &[String]) -> Result<()> {
             data,
         ),
         [cmd, data, nets @ ..] if cmd == "loss" && !nets.is_empty() => loss(Path::new(data), nets),
-        [cmd, a, b, out, fast, pairs, seed] if cmd == "match" => duel(
-            [a, b].map(Path::new),
-            Path::new(out),
-            Path::new(fast),
-            pairs.parse()?,
-            seed.parse()?,
-        ),
+        [cmd, a, b, out, fast, pairs, seed, concurrency] if cmd == "match" || cmd == "gate" => {
+            duel(
+                [a, b].map(Path::new),
+                Path::new(out),
+                Path::new(fast),
+                pairs.parse()?,
+                seed.parse()?,
+                (cmd == "gate").then_some(1),
+                concurrency.parse()?,
+            )
+        }
         _ => Err(crate::USAGE.into()),
     }
 }
 
+/// Writes numbered shards and skips the ones an interrupted run already finished.
 fn generate(
     net: &Path,
     out: &Path,
+    shards: u64,
     games: usize,
     move_ms: i64,
     workers: usize,
     seed: u64,
 ) -> Result<()> {
-    if games == 0 || workers == 0 || !(1..=60000).contains(&move_ms) || out.try_exists()? {
+    if shards == 0 || games == 0 || workers == 0 || !(1..=60000).contains(&move_ms) {
         return Err(crate::USAGE.into());
     }
     let net = Network::decode(&fs::read(net)?)?;
-    let mut rng = StdRng::seed_from_u64(seed);
-    let (data, results) = crate::generate(&net, games, workers, move_ms, &mut rng);
-    let partial = out.with_extension("partial");
-    fs::write(&partial, ChessBoard::as_bytes_slice(&data))?;
-    fs::rename(partial, out)?;
-    println!(
-        "{}",
-        json!({"out": out, "actor": net.fingerprint(), "games": games, "move_ms": move_ms,
-               "seed": seed, "positions": data.len(), "white_draw_black_capped": results})
-    );
+    fs::create_dir_all(out)?;
+    let settings = json!({
+        "actor": net.fingerprint(), "games": games, "move_ms": move_ms,
+        "workers": workers, "seed": seed,
+    });
+    let manifest = out.join("generation.json");
+    if manifest.try_exists()? {
+        if serde_json::from_slice::<serde_json::Value>(&fs::read(&manifest)?)? != settings {
+            return Err("the shard directory holds data from other settings".into());
+        }
+    } else {
+        fs::write(&manifest, serde_json::to_vec_pretty(&settings)?)?;
+    }
+    for shard in 0..shards {
+        let path = out.join(format!("{shard:03}.bin"));
+        if path.try_exists()? {
+            continue;
+        }
+        let mut rng = StdRng::seed_from_u64(seed.wrapping_add(shard));
+        let (data, results) = crate::generate(&net, games, workers, move_ms, &mut rng);
+        let partial = path.with_extension("partial");
+        fs::write(&partial, ChessBoard::as_bytes_slice(&data))?;
+        fs::rename(partial, &path)?;
+        println!(
+            "{}: {} positions, {results:?} (white, draw, black, capped)",
+            path.display(),
+            data.len()
+        );
+    }
     Ok(())
 }
 
@@ -126,8 +152,17 @@ fn fit(
     {
         return Err(crate::USAGE.into());
     }
-    let parent = fs::read(parent)?;
-    let actor = Network::decode(&parent)?.fingerprint().to_owned();
+    let parent = match parent.to_str() {
+        Some("new") => None,
+        _ => Some(fs::read(parent)?),
+    };
+    let actor = match &parent {
+        Some(bytes) if bytes.len() == crate::zero().len() => {
+            Some(Network::decode(bytes)?.fingerprint().to_owned())
+        }
+        Some(_) => return Err("the parent and trainer widths differ".into()),
+        None => None,
+    };
     let mut rng = StdRng::seed_from_u64(seed);
     let mut bytes = Vec::new();
     for path in data {
@@ -145,14 +180,14 @@ fn fit(
         rows.len(),
         epochs,
         rng.random(),
-        Some(&parent),
+        parent.as_deref(),
         outcome_weight,
         rate,
         &probes,
     )?;
     fs::write(out.join("candidate.nnue"), weights)?;
     let recipe = json!({
-        "parent": actor, "candidate": net.fingerprint(), "epochs": epochs, "rate": rate,
+        "parent": actor, "width": crate::WIDTH, "candidate": net.fingerprint(), "epochs": epochs, "rate": rate,
         "outcome_weight": outcome_weight, "extreme_keep": keep, "seed": seed,
         "data": data, "before": before, "after": rows.len(),
     });
@@ -230,15 +265,25 @@ fn loss(data: &Path, nets: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn duel(nets: [&Path; 2], out: &Path, fast: &Path, pairs: usize, seed: u64) -> Result<()> {
+fn duel(
+    nets: [&Path; 2],
+    out: &Path,
+    fast: &Path,
+    pairs: usize,
+    seed: u64,
+    sprt: Option<usize>,
+    concurrency: usize,
+) -> Result<()> {
     fs::create_dir(out)?;
     let book = out.join("openings.epd");
     play::openings(&book, pairs, &mut StdRng::seed_from_u64(seed))?;
-    let report = matches::run(out, fast, nets[0], nets[1], pairs, None, 1)?;
+    let report = matches::run(out, fast, nets[0], nets[1], pairs, sprt, concurrency)?;
+    let margin = Margin::of(&report);
     let summary = json!({
         "a": series::digest(nets[0])?, "b": series::digest(nets[1])?,
         "clock": matches::CLOCK, "pairs": pairs, "seed": seed,
-        "a_score_pct": series::score(&report), "match": report,
+        "a_score_pct": 100.0 * margin.score, "elo": margin.elo[1],
+        "elo_low": margin.elo[0], "elo_high": margin.elo[2], "match": report,
         "openings": series::digest(&book)?,
         "executable": series::digest(&std::env::current_exe()?)?,
         "fastchess": series::digest(fast)?,
