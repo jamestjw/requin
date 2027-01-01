@@ -100,3 +100,20 @@ and 4. The first few scores are too close to zero for stable Elo estimates.
 |9|24/3/37|39.84%|
 |10|26/7/31|46.09%|
 |11|38/6/20|64.06%|
+
+## Extreme-score sampling pilot
+
+Across the first five timed attempts (165,353 fresh records), repeated
+side-to-move piece placements within each batch ranged from 1.59% to
+2.02%. The fraction with absolute search score at least 1,000 cp ranged
+from 6.60% to 14.43%. Of the seven scales tested, 200 minimized squared
+outcome error on four batches and 300 on the fifth.
+
+On attempt 5, the [filter test](README.md#audit-saved-self-play-data)
+reproduced the original control exactly and reduced the training set
+from 32,416 to 29,150 records. At 1+0.01, seed 991205, the filtered
+student scored 23 wins, 20 draws and 21 losses (51.56%, +11 ± 63 Elo).
+This is inconclusive. Attempts 3 and 4 failed the control fingerprint
+check (1 and 595 differing bytes respectively), so neither went to a
+match. The cause of those differences is unresolved. No filter was
+enabled in the training loop.

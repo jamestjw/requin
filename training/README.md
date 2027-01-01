@@ -116,6 +116,31 @@ The remaining target weight comes from the incumbent's search. Each
 `result.json` records the actual settings. Replay also changes across
 attempts, so a promotion alone cannot isolate which setting helped.
 
+## Audit saved self-play data
+
+```sh
+cargo +1.95.0 run --release --locked --manifest-path training/Cargo.toml \
+  --example audit -- target/timed
+"$small" filter-test target/timed 5 target/filter-a5 "$fast" 32 991205
+```
+
+`audit` verifies each completed attempt's `fresh.bin` against its recorded
+count and digest. It reports repeated piece placements normalized to the side
+to move, score distributions and predicted vs actual points for the favored
+side (excluding zero scores). `brierK` is the mean squared error between
+`sigmoid(score_cp / K)` and the recorded outcome, with draws worth half.
+These are descriptive, position-weighted measures. Positions from one game
+share its outcome, and the data is not a separate validation set.
+
+`filter-test` takes a timed run, warm-started attempt number, new output
+directory, fastchess path, pair count and seed. It retrains the original
+candidate from the archived training file and requires the original network
+fingerprint before playing. A second student retains all records below
+1,000 absolute centipawns and randomly keeps 30% of the rest. Both use
+the same parent, outcome weight and epoch count. Bullet adjusts the batch
+size to the record count. The fixed match scores the filtered student
+against the control and cannot change the run.
+
 ## Optional strength trajectory
 
 The `ratings` command reads promoted attempts and runs a separate fixed
