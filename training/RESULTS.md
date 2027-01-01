@@ -65,6 +65,20 @@ At 1+0.01 with the same search, generation 28 scored 84/49/379 (21.2%) against
 `origin/main` also has the correction history search change from #35, which this
 branch lacks. That network was only an opponent here, never a source of data.
 
+After the rebase onto #35, `main`'s engine played the same engine loading
+generation 28. Both used release builds, one thread, 4 MB of hash, and 2+0.02.
+
+|Openings|Games|W/D/L|Score|Elo|
+|---|---:|---:|---:|---:|
+|Our random eight-ply openings|512|83/48/381|20.9%|−231 (−263 to −203)|
+|First 256 of OxRequin's `bin/balanced-2000.epd`|512|30/82/400|13.9%|−317 (−356 to −284)|
+
+The same color won both games in 79 of the 256 random openings and in 23 of
+the balanced ones. Lopsided openings hide part of the gap, so later comparisons
+with `main` use the balanced openings. That book comes from human openings
+screened by Stockfish. It only measures strength and never reaches training or
+promotion.
+
 ### Recipe matches
 
 1,024 games per row at 1+0.01 unless noted, with 95% ranges.
