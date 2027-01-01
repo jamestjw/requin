@@ -46,7 +46,7 @@ fn zero() -> Vec<u8> {
 const USAGE: &str = "Usage:
   requin-training start RUN FASTCHESS ATTEMPTS GAMES MOVE_MS EPOCHS PAIRS SEED
   requin-training continue32 RUN FASTCHESS ATTEMPTS GAMES MOVE_MS EPOCHS PAIRS SEED GEN8
-  requin-training begin RUN FASTCHESS NETWORK CONFIG.json
+  requin-training begin RUN FASTCHESS NETWORK CONFIG.json [SHARD.bin...]
   requin-training resume RUN FASTCHESS TOTAL_ATTEMPTS
   requin-training until RUN FASTCHESS UNIX_SECONDS
   requin-training verify RUN FASTCHESS PAIRS SEED
@@ -64,12 +64,12 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut deadline = u64::MAX;
     let (mut series, limit) = match args.as_slice() {
-        [cmd, root, fast, source, settings] if cmd == "begin" => {
+        [cmd, root, fast, source, settings, shards @ ..] if cmd == "begin" => {
             let config: Config = serde_json::from_slice(&fs::read(settings)?)?;
             if config.recipe.is_none() || config.clock != matches::CLOCK {
                 return Err(USAGE.into());
             }
-            Series::open(root, fast, Some((config, Some(Path::new(source)))))?;
+            Series::begin_from(root, fast, config, Path::new(source), shards)?;
             return Ok(());
         }
         [cmd, rest @ ..] if cmd == "lab" => return lab::run(rest),
@@ -210,12 +210,15 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     fs::write(&shard, ChessBoard::as_bytes_slice(&data))?;
     drop(data);
     let mut samples = fs::read(&shard)?;
-    let replay = cfg.recipe.as_ref().map_or(3, |recipe| recipe.replay);
-    for old in series.history.iter().rev().take(replay) {
-        if cfg.recipe.is_none() && old.actor != net.fingerprint() {
-            break;
+    if let Some(recipe) = &cfg.recipe {
+        samples.extend(series.replay(recipe.replay)?.concat());
+    } else {
+        for old in series.history.iter().rev().take(3) {
+            if old.actor != net.fingerprint() {
+                break;
+            }
+            samples.extend(fs::read(series.path(old.id).join("fresh.bin"))?);
         }
-        samples.extend(fs::read(series.path(old.id).join("fresh.bin"))?);
     }
     if let Some(recipe) = &cfg.recipe {
         samples = lab::thin(&samples, recipe.extreme_keep, &mut rng)?;

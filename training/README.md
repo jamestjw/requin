@@ -141,14 +141,16 @@ count. A parent with one set starts all eight from that set.
 
 ## Run a large-batch series
 
-A JSON recipe fixes the settings for every attempt and names the starting
-network by its BLAKE2b-256 fingerprint. `overnight.sh` freezes the binaries into
+A JSON recipe fixes the settings for every attempt. `begin` records the starting
+network's BLAKE2b-256 fingerprint and copies any inherited shards into the run.
+`overnight.sh` freezes the binaries into
 the run directory, starts the series, and stops after the given time.
 Call it again with only the first two arguments to resume.
 
 ```sh
 nohup training/overnight.sh target/bulk "$end_unix_seconds" \
-  "$small" "$fast" generation14.nnue training/recipes/bulk32-g14.json &
+  "$small" "$fast" generation14.nnue training/recipes/bulk32-g14.json \
+  older.bin newer.bin &
 ```
 
 | Field | Meaning |
@@ -158,7 +160,7 @@ nohup training/overnight.sh target/bulk "$end_unix_seconds" \
 |`outcome_weight`|Share of the target from the game result. The rest is the search score|
 |`clean_outcomes`|Use the result only after a game's last random move. Earlier positions learn from the search score alone|
 |`extreme_keep`|Share kept of positions scored at least 1,000 cp from equal|
-|`replay`|Earlier attempts whose fresh data is added, from any champion|
+|`replay`|Newest earlier shards added to each attempt, from any champion. Inherited shards count as the oldest|
 |`workers`, `concurrency`|Parallel self-play games and parallel match games|
 
 An optional `variety` object changes how training games start and stop. Match

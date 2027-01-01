@@ -1,0 +1,25 @@
+{
+  "games": 4096,
+  "move_ms": 4,
+  "clock": "1+0.01",
+  "epochs": 10,
+  "pairs": 1024,
+  "seed": 20270121,
+  "recipe": {
+    "generation": 21,
+    "workers": 5,
+    "concurrency": 4,
+    "rate": 0.001,
+    "outcome_weight": 0.05,
+    "extreme_keep": 1.0,
+    "replay": 8,
+    "variety": {
+      "shuffled": 0.125,
+      "plies": [6, 11],
+      "balance_cp": 600,
+      "decided_cp": 1500,
+      "decided_plies": 8,
+      "finish": 0.1
+    }
+  }
+}

@@ -18,6 +18,8 @@ use crate::{
 /// Where a series continues from, and a fixed training recipe for every attempt.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Recipe {
+    /// Digest of the starting network, filled in by `begin`.
+    #[serde(default)]
     pub initial: String,
     pub generation: usize,
     pub workers: usize,
@@ -30,6 +32,10 @@ pub struct Recipe {
     pub extreme_keep: f64,
     /// Earlier shards mixed into each attempt, including those from replaced champions.
     pub replay: usize,
+    /// Digests of inherited shards in `library/`, oldest first. They come before this
+    /// series' own shards in the replay window.
+    #[serde(default)]
+    pub library: Vec<String>,
     #[serde(default)]
     pub variety: play::Variety,
 }
@@ -144,6 +150,56 @@ pub fn digest(path: &Path) -> Result<String> {
 }
 
 impl Series {
+    /// Starts a series from a network and inherited shards, oldest first.
+    pub fn begin_from(
+        root: &str,
+        fast: &str,
+        mut config: Config,
+        network: &Path,
+        shards: &[String],
+    ) -> Result<Self> {
+        let recipe = config.recipe.as_mut().ok_or(crate::USAGE)?;
+        recipe.initial = digest(network)?;
+        recipe.library = shards
+            .iter()
+            .map(|path| digest(Path::new(path)))
+            .collect::<Result<_>>()?;
+        let digests = recipe.library.clone();
+        let series = Self::open(root, fast, Some((config, Some(network))))?;
+        let library = series.root.join("library");
+        fs::create_dir(&library)?;
+        for (path, name) in shards.iter().zip(digests) {
+            fs::copy(path, library.join(name + ".bin"))?;
+        }
+        Ok(series)
+    }
+
+    /// The newest earlier shards, with the most recent first.
+    pub fn replay(&self, count: usize) -> Result<Vec<Vec<u8>>> {
+        let own = self
+            .history
+            .iter()
+            .rev()
+            .map(|a| (self.path(a.id).join("fresh.bin"), &a.shard));
+        let library = self.config.recipe.iter().flat_map(|recipe| {
+            let name = |hash: &String| self.root.join(format!("library/{hash}.bin"));
+            recipe
+                .library
+                .iter()
+                .rev()
+                .map(move |hash| (name(hash), hash))
+        });
+        own.chain(library)
+            .take(count)
+            .map(|(path, hash)| {
+                if digest(&path)? != *hash {
+                    return Err(format!("{} changed", path.display()).into());
+                }
+                Ok(fs::read(path)?)
+            })
+            .collect()
+    }
+
     pub fn open(root: &str, fast: &str, config: Option<(Config, Option<&Path>)>) -> Result<Self> {
         let fast = fs::canonicalize(fast)?;
         let executable = digest(&std::env::current_exe()?)?;
