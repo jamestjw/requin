@@ -27,6 +27,8 @@ pub struct Recipe {
     pub extreme_keep: f64,
     /// Earlier shards mixed into each attempt, including those from replaced champions.
     pub replay: usize,
+    #[serde(default)]
+    pub variety: play::Variety,
 }
 
 impl Recipe {
@@ -36,6 +38,7 @@ impl Recipe {
             && self.rate > 0.0
             && (0.0..=1.0).contains(&self.outcome_weight)
             && (0.0..=1.0).contains(&self.extreme_keep)
+            && self.variety.is_valid()
     }
 }
 

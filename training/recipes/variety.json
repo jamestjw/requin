@@ -1,0 +1,8 @@
+{
+  "shuffled": 0.25,
+  "plies": [6, 11],
+  "balance_cp": 600,
+  "decided_cp": 1500,
+  "decided_plies": 8,
+  "finish": 0.1
+}

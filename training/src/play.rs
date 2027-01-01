@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 
 use bullet_lib::game::formats::bulletformat::ChessBoard;
-use rand::{Rng, prelude::IndexedRandom, rngs::StdRng};
+use rand::{Rng, prelude::IndexedRandom, rngs::StdRng, seq::SliceRandom};
 use requin::{
     correction::Corrections,
     history::History,
@@ -18,8 +18,9 @@ use requin::{
     tt::TranspositionTable,
     types::{Colour, MATE_IN_MAX_PLY, MAX_PLY, Move, PieceType},
 };
+use serde::{Deserialize, Serialize};
 use shakmaty::{
-    Chess, EnPassantMode, Position as _,
+    CastlingMode, Chess, EnPassantMode, Position as _,
     fen::{Epd, Fen},
     uci::UciMove,
     zobrist::Zobrist64,
@@ -28,6 +29,82 @@ use shakmaty::{
 const OPENING_PLIES: usize = 8;
 const EXPLORATION_PLIES: usize = 60;
 const MAX_GAME_PLIES: usize = 320;
+const PIECES_PER_SIDE: usize = 8;
+
+/// How training games start and stop. The default reproduces the original protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Variety {
+    /// Share of games that start from independently shuffled back ranks without castling.
+    pub shuffled: f64,
+    /// Fewest and most random opening plies.
+    pub plies: [usize; 2],
+    /// Skip openings that the first search scores further from equal than this.
+    pub balance_cp: Option<i32>,
+    /// Award the game once both players agree on a lead this large for `decided_plies`.
+    pub decided_cp: Option<i32>,
+    pub decided_plies: usize,
+    /// Share of games played to the end despite `decided_cp`.
+    pub finish: f64,
+}
+
+impl Default for Variety {
+    fn default() -> Self {
+        Self {
+            shuffled: 0.0,
+            plies: [OPENING_PLIES; 2],
+            balance_cp: None,
+            decided_cp: None,
+            decided_plies: 8,
+            finish: 0.1,
+        }
+    }
+}
+
+impl Variety {
+    pub fn is_valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.shuffled)
+            && (0.0..=1.0).contains(&self.finish)
+            && (1..=self.plies[1]).contains(&self.plies[0])
+            && self.plies[1] < EXPLORATION_PLIES
+            && self.balance_cp.is_none_or(|cp| cp > 0)
+            && self.decided_cp.is_none_or(|cp| cp > 0)
+            && self.decided_plies > 0
+    }
+
+    fn opening(&self, rng: &mut StdRng) -> Opening {
+        // The default must not draw random numbers, or saved seeds would play other games.
+        let plies = match self.plies {
+            [low, high] if low == high => low,
+            [low, high] => rng.random_range(low..=high),
+        };
+        let is_shuffled = self.shuffled > 0.0 && rng.random_bool(self.shuffled);
+        let start = is_shuffled.then(|| shuffled_start(rng));
+        Opening::sample(Split::Train, start.as_deref(), plies, rng)
+    }
+}
+
+fn shuffled_start(rng: &mut StdRng) -> String {
+    let [black, white] = [(); 2].map(|()| back_rank(rng));
+    format!(
+        "{black}/pppppppp/8/8/8/8/PPPPPPPP/{} w - - 0 1",
+        white.to_uppercase()
+    )
+}
+
+/// Bishops on opposite colours and the king between the rooks, as in Chess960.
+fn back_rank(rng: &mut StdRng) -> String {
+    loop {
+        let mut rank = *b"rnbqkbnr";
+        rank.shuffle(rng);
+        let find = |piece| (0..PIECES_PER_SIDE).filter(move |&i| rank[i] == piece);
+        let bishops: usize = find(b'b').sum();
+        let king = find(b'k').sum::<usize>();
+        if bishops % 2 == 1 && find(b'r').filter(|&rook| rook < king).count() == 1 {
+            return String::from_utf8_lossy(&rank).into_owned();
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Split {
@@ -50,15 +127,16 @@ impl Split {
 }
 
 struct Opening {
+    plies: usize,
     root: (Position, Line),
     before: Chess,
     end: Chess,
 }
 
 impl Opening {
-    fn sample(split: Split, rng: &mut StdRng) -> Self {
+    fn sample(split: Split, start: Option<&str>, plies: usize, rng: &mut StdRng) -> Self {
         loop {
-            if let Some(opening) = Self::random(rng)
+            if let Some(opening) = Self::random(start, plies, rng)
                 && Split::of(&opening.end) == split
             {
                 return opening;
@@ -66,8 +144,11 @@ impl Opening {
         }
     }
 
-    fn random(rng: &mut StdRng) -> Option<Self> {
-        let (mut pos, mut line) = Position::start();
+    fn random(start: Option<&str>, plies: usize, rng: &mut StdRng) -> Option<Self> {
+        let (mut pos, mut line) = match start {
+            Some(fen) => Position::from_fen(fen).expect("shuffled starts are legal"),
+            None => Position::start(),
+        };
         let mut advance = |chess: &mut Chess| {
             let mv = random_move(&pos, rng)?;
             let replay = mv
@@ -80,8 +161,13 @@ impl Opening {
             pos = pos.play(mv, &mut line);
             Some(())
         };
-        let mut before = Chess::default();
-        for _ in 1..OPENING_PLIES {
+        let mut before = start.map_or_else(Chess::default, |fen| {
+            fen.parse::<Fen>()
+                .expect("shuffled starts are valid FEN")
+                .into_position(CastlingMode::Standard)
+                .expect("shuffled starts are legal")
+        });
+        for _ in 1..plies {
             advance(&mut before)?;
         }
         let mut end = before.clone();
@@ -91,6 +177,7 @@ impl Opening {
             return None;
         }
         Some(Self {
+            plies,
             root: (pos, line),
             before,
             end,
@@ -106,7 +193,7 @@ pub fn openings(path: &Path, pairs: usize, rng: &mut StdRng) -> crate::Result<Ve
     let mut file = BufWriter::new(fs::File::create(path)?);
     let mut seen = HashSet::new();
     while seen.len() < pairs {
-        let opening = Opening::sample(Split::HeldOut, rng);
+        let opening = Opening::sample(Split::HeldOut, None, OPENING_PLIES, rng);
         let epd = Epd::from_position(&opening.end, EnPassantMode::Legal).to_string();
         if seen.insert(epd.clone()) {
             writeln!(file, "{epd}")?;
@@ -116,7 +203,7 @@ pub fn openings(path: &Path, pairs: usize, rng: &mut StdRng) -> crate::Result<Ve
 
     Ok((0..2)
         .flat_map(|_| {
-            let opening = Opening::sample(Split::Train, rng);
+            let opening = Opening::sample(Split::Train, None, OPENING_PLIES, rng);
             [opening.before, opening.end]
         })
         .map(|pos| Fen::from_position(&pos, EnPassantMode::Legal).to_string())
@@ -165,8 +252,24 @@ impl Sample {
     }
 }
 
-pub fn game(network: &Network, move_ms: i64, rng: &mut StdRng) -> Game {
-    let (mut pos, mut line) = Opening::sample(Split::Train, rng).root;
+pub fn game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng) -> Game {
+    loop {
+        if let Some(game) = try_game(network, move_ms, variety, rng) {
+            return game;
+        }
+    }
+}
+
+/// Returns nothing when the opening is too lopsided to play.
+fn try_game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng) -> Option<Game> {
+    let opening = variety.opening(rng);
+    let plies = opening.plies;
+    let (mut pos, mut line) = opening.root;
+    let decided_cp = variety
+        .decided_cp
+        .filter(|_| !rng.random_bool(variety.finish));
+    let mut lead = Lead::default();
+    let mut is_first = true;
     let signals = Signals::default();
     let engine = Engine {
         network,
@@ -178,7 +281,7 @@ pub fn game(network: &Network, move_ms: i64, rng: &mut StdRng) -> Game {
     let mut history = [History::default()];
     let mut samples = Vec::new();
     let outcome = 'play: {
-        for ply in OPENING_PLIES..=MAX_GAME_PLIES {
+        for ply in plies..=MAX_GAME_PLIES {
             if !movegen::has_legal_move(&pos) {
                 break 'play Some(if !pos.in_check() {
                     0.5
@@ -216,8 +319,23 @@ pub fn game(network: &Network, move_ms: i64, rng: &mut StdRng) -> Game {
                 .expect("the root has a legal move");
             (pos, line) = root;
             let score = score.expect("depth one always finishes");
+            let cp = score * 100 / PieceType::Pawn.value();
+            if std::mem::take(&mut is_first) && variety.balance_cp.is_some_and(|max| cp.abs() > max)
+            {
+                return None;
+            }
             if !pos.in_check() && pos.is_quiet(best) && score.abs() <= MATE_IN_MAX_PLY {
                 samples.push(Sample::new(&pos, score));
+            }
+            let white_cp = if pos.side_to_move() == Colour::White {
+                cp
+            } else {
+                -cp
+            };
+            if let Some(limit) = decided_cp
+                && lead.extend(white_cp, limit) >= variety.decided_plies
+            {
+                break 'play Some(if white_cp > 0 { 1.0 } else { 0.0 });
             }
             pos = pos.play(best, &mut line);
         }
@@ -231,14 +349,38 @@ pub fn game(network: &Network, move_ms: i64, rng: &mut StdRng) -> Game {
             .collect(),
         None => Vec::new(),
     };
-    Game { positions, outcome }
+    Some(Game { positions, outcome })
+}
+
+/// Counts consecutive searches that give the same side a decisive score.
+#[derive(Default)]
+struct Lead {
+    side: i32,
+    plies: usize,
+}
+
+impl Lead {
+    fn extend(&mut self, white_cp: i32, limit: i32) -> usize {
+        let side = if white_cp.abs() >= limit {
+            white_cp.signum()
+        } else {
+            0
+        };
+        if side != self.side {
+            *self = Self { side, plies: 0 };
+        }
+        if side != 0 {
+            self.plies += 1;
+        }
+        self.plies
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rand::SeedableRng;
-    use shakmaty::{CastlingMode, Color};
+    use shakmaty::Color;
 
     #[test]
     fn held_out_book_is_legal_unique_and_disjoint_from_training() {
@@ -256,7 +398,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(SEED);
         let train: HashSet<_> = (0..PAIRS)
             .map(|_| {
-                let pos = Opening::sample(Split::Train, &mut rng).end;
+                let pos = Opening::sample(Split::Train, None, OPENING_PLIES, &mut rng).end;
                 Epd::from_position(&pos, EnPassantMode::Legal).to_string()
             })
             .collect();
@@ -307,6 +449,31 @@ mod tests {
                 Fen::from_position(&next, EnPassantMode::Legal).to_string() == pair[1]
             }));
         }
+    }
+
+    #[test]
+    fn shuffled_starts_are_legal_and_varied() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let starts: HashSet<_> = (0..200).map(|_| shuffled_start(&mut rng)).collect();
+        assert!(starts.len() > 190);
+        for fen in &starts {
+            let opening = Opening::random(Some(fen), 7, &mut rng);
+            assert!(opening.is_none_or(|o| o.end.turn() == Color::Black));
+            let rank = fen.split('/').next().unwrap();
+            let king = rank.find('k').unwrap();
+            assert!(rank.find('r').unwrap() < king && king < rank.rfind('r').unwrap());
+            assert_eq!((rank.find('b').unwrap() + rank.rfind('b').unwrap()) % 2, 1);
+        }
+    }
+
+    #[test]
+    fn a_lead_must_hold_for_the_same_side() {
+        let mut lead = Lead::default();
+        assert_eq!(lead.extend(1500, 1200), 1);
+        assert_eq!(lead.extend(1300, 1200), 2);
+        assert_eq!(lead.extend(-1300, 1200), 1);
+        assert_eq!(lead.extend(100, 1200), 0);
+        assert_eq!(lead.extend(1200, 1200), 1);
     }
 
     #[test]

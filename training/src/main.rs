@@ -43,7 +43,7 @@ const USAGE: &str = "Usage:
   requin-training verify RUN FASTCHESS PAIRS SEED
   requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS PAIRS SEED
   requin-training rate NETWORK OUT FASTCHESS REFERENCE_DIR PAIRS CONCURRENCY SEED NAME [NAME...]
-  requin-training lab generate NETWORK OUT_DIR SHARDS GAMES MOVE_MS WORKERS SEED
+  requin-training lab generate NETWORK OUT_DIR SHARDS GAMES MOVE_MS WORKERS SEED [VARIETY.json]
   requin-training lab fit PARENT|new OUT EPOCHS RATE OUTCOME_WEIGHT EXTREME_KEEP SEED DATA.bin [DATA.bin...]
   requin-training lab loss DATA.bin NETWORK [NETWORK...]
   requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED CONCURRENCY
@@ -180,7 +180,9 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     if parent.is_none() {
         outcome_weight = 1.0;
     }
+    let mut variety = play::Variety::default();
     if let Some(recipe) = &cfg.recipe {
+        variety = recipe.variety;
         (move_ms, epochs, workers) = (cfg.move_ms, cfg.epochs, recipe.workers);
         (outcome_weight, rate) = (recipe.outcome_weight, recipe.rate);
     }
@@ -188,7 +190,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         "Attempt {n}: {move_ms} ms/move, {epochs} epochs, clock {}",
         cfg.clock
     );
-    let (data, results) = generate(&net, cfg.games, workers, move_ms, &mut rng);
+    let (data, results) = generate(&net, cfg.games, workers, move_ms, &variety, &mut rng);
     if data.is_empty() {
         return Err("no quiet positions from completed games".into());
     }
@@ -275,6 +277,7 @@ fn generate(
     games: usize,
     workers: usize,
     move_ms: i64,
+    variety: &play::Variety,
     rng: &mut StdRng,
 ) -> (Vec<ChessBoard>, [usize; 4]) {
     let workers = workers.min(games);
@@ -288,7 +291,9 @@ fn generate(
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|&seed| play::game(net, move_ms, &mut StdRng::seed_from_u64(seed)))
+                        .map(|&seed| {
+                            play::game(net, move_ms, variety, &mut StdRng::seed_from_u64(seed))
+                        })
                         .collect::<Vec<_>>()
                 })
             })

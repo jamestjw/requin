@@ -152,6 +152,18 @@ nohup training/overnight.sh target/bulk "$end_unix_seconds" \
 |`replay`|Earlier attempts whose fresh data is added, from any champion|
 |`workers`, `concurrency`|Parallel self-play games and parallel match games|
 
+An optional `variety` object changes how training games start and stop. Match
+openings stay the same. [variety.json](recipes/variety.json) is an example,
+and `lab generate` accepts such a file as its last argument.
+
+| Variety field | Meaning | Default |
+|---|---|---|
+|`shuffled`|Share of games from Chess960-style back ranks, shuffled separately for each side, without castling|0|
+|`plies`|Fewest and most random opening plies|8, 8|
+|`balance_cp`|Skip openings first scored further from equal than this|Off|
+|`decided_cp`, `decided_plies`|Award the game after this many consecutive searches give the same side this lead|Off, 8|
+|`finish`|Share of games played out regardless of `decided_cp`|0.1|
+
 Concurrent promotion games may interleave. The checker still verifies every
 game and scores complete pairs only, so games cut off by an SPRT decision
 do not count.

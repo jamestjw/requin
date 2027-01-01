@@ -17,7 +17,17 @@ const RECORD: usize = size_of::<ChessBoard>();
 
 pub fn run(args: &[String]) -> Result<()> {
     match args {
-        [cmd, net, out, shards, games, ms, workers, seed] if cmd == "generate" => generate(
+        [
+            cmd,
+            net,
+            out,
+            shards,
+            games,
+            ms,
+            workers,
+            seed,
+            variety @ ..,
+        ] if cmd == "generate" && variety.len() < 2 => generate(
             Path::new(net),
             Path::new(out),
             shards.parse()?,
@@ -25,6 +35,10 @@ pub fn run(args: &[String]) -> Result<()> {
             ms.parse()?,
             workers.parse()?,
             seed.parse()?,
+            match variety.first() {
+                Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+                None => play::Variety::default(),
+            },
         ),
         [
             cmd,
@@ -62,6 +76,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Writes numbered shards and skips the ones an interrupted run already finished.
 fn generate(
     net: &Path,
@@ -71,15 +86,21 @@ fn generate(
     move_ms: i64,
     workers: usize,
     seed: u64,
+    variety: play::Variety,
 ) -> Result<()> {
-    if shards == 0 || games == 0 || workers == 0 || !(1..=60000).contains(&move_ms) {
+    if !variety.is_valid()
+        || shards == 0
+        || games == 0
+        || workers == 0
+        || !(1..=60000).contains(&move_ms)
+    {
         return Err(crate::USAGE.into());
     }
     let net = Network::decode(&fs::read(net)?)?;
     fs::create_dir_all(out)?;
     let settings = json!({
         "actor": net.fingerprint(), "games": games, "move_ms": move_ms,
-        "workers": workers, "seed": seed,
+        "workers": workers, "seed": seed, "variety": variety,
     });
     let manifest = out.join("generation.json");
     if manifest.try_exists()? {
@@ -95,7 +116,7 @@ fn generate(
             continue;
         }
         let mut rng = StdRng::seed_from_u64(seed.wrapping_add(shard));
-        let (data, results) = crate::generate(&net, games, workers, move_ms, &mut rng);
+        let (data, results) = crate::generate(&net, games, workers, move_ms, &variety, &mut rng);
         let partial = path.with_extension("partial");
         fs::write(&partial, ChessBoard::as_bytes_slice(&data))?;
         fs::rename(partial, &path)?;
