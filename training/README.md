@@ -154,6 +154,15 @@ nohup training/overnight.sh target/bulk "$end_unix_seconds" \
   older.bin newer.bin &
 ```
 
+To measure a network against another engine, such as `main`, use `versus.sh`.
+The opponent keeps its own network. `main` is measured on the first 256 openings of
+OxRequin's `bin/balanced-2000.epd`, which never reach training or promotion:
+
+```sh
+training/versus.sh target/g28-v-main "$fast" target/release/requin \
+  generation28.nnue /path/to/main/requin balanced-2000.epd
+```
+
 [full128.json](recipes/full128.json) is the current recipe, for 128 units. It replays
 every shard, because more data has helped more than any other change.
 [full64.json](recipes/full64.json) is the same recipe for 64.
