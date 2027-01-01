@@ -15,6 +15,30 @@ use crate::{
     play, zero,
 };
 
+/// Where a series continues from, and a fixed training recipe for every attempt.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Recipe {
+    pub initial: String,
+    pub generation: usize,
+    pub workers: usize,
+    pub concurrency: usize,
+    pub rate: f32,
+    pub outcome_weight: f32,
+    pub extreme_keep: f64,
+    /// Earlier shards mixed into each attempt, including those from replaced champions.
+    pub replay: usize,
+}
+
+impl Recipe {
+    fn is_valid(&self) -> bool {
+        (1..=8).contains(&self.workers)
+            && (1..=8).contains(&self.concurrency)
+            && self.rate > 0.0
+            && (0.0..=1.0).contains(&self.outcome_weight)
+            && (0.0..=1.0).contains(&self.extreme_keep)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Config {
     pub games: usize,
@@ -24,6 +48,8 @@ pub struct Config {
     pub clock: String,
     #[serde(default)]
     pub from_gen8: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Recipe>,
     pub epochs: usize,
     pub pairs: usize,
     pub seed: u64,
@@ -35,7 +61,9 @@ impl Config {
     }
 
     fn initial(&self, path: &Path) -> Result<String> {
-        let expected = if self.from_gen8 {
+        let expected = if let Some(recipe) = &self.recipe {
+            recipe.initial.clone()
+        } else if self.from_gen8 {
             "ab0b1dc41c6d9774301d1df71241aa0cd0679a74a1897e63ec0b026a73dd4091".to_owned()
         } else {
             Network::decode(&zero())?.fingerprint().to_owned()
@@ -46,8 +74,24 @@ impl Config {
         Ok(expected)
     }
 
+    pub fn continues(&self) -> bool {
+        self.from_gen8 || self.recipe.is_some()
+    }
+
+    pub fn first_generation(&self) -> usize {
+        match &self.recipe {
+            Some(recipe) => recipe.generation,
+            None if self.from_gen8 => 8,
+            None => 0,
+        }
+    }
+
+    pub fn concurrency(&self) -> usize {
+        self.recipe.as_ref().map_or(1, |recipe| recipe.concurrency)
+    }
+
     pub fn baseline_pairs(&self) -> usize {
-        self.pairs.min(128)
+        self.pairs.min(if self.recipe.is_some() { 128 } else { 64 })
     }
 }
 
@@ -104,7 +148,8 @@ impl Series {
                 || cfg.pairs == 0
                 || !(1..=60000).contains(&cfg.move_ms)
                 || cfg.epochs > usize::MAX - 2
-                || cfg.from_gen8 != source.is_some()
+                || cfg.continues() != source.is_some()
+                || cfg.recipe.as_ref().is_some_and(|r| !r.is_valid())
             {
                 return Err(crate::USAGE.into());
             }
@@ -284,7 +329,7 @@ impl Series {
         let mut table = String::from(
             "attempt\tgeneration\tdecision\tfresh\ttrained\twins\tdraws\tlosses\tscore_pct\tvs_initial_pct\tchampion\tmove_ms\tepochs\n",
         );
-        let mut generation = if self.config.from_gen8 { 8 } else { 0 };
+        let mut generation = self.config.first_generation();
         let mut hash = self.config.initial(&self.root.join("initial.nnue"))?;
         for a in &self.history {
             if a.gate.verdict == Verdict::Promote {
@@ -375,7 +420,7 @@ pub fn compare(
             }
         }
     }
-    let report = crate::matches::run(out, fast, &networks[0], &networks[1], pairs, None)?;
+    let report = crate::matches::run(out, fast, &networks[0], &networks[1], pairs, None, 1)?;
     let summary = serde_json::json!({
         "attempts": attempts, "clock": crate::matches::CLOCK, "pairs": pairs, "seed": seed,
         "first_score_pct": score(&report), "match": report,
@@ -477,7 +522,7 @@ pub fn filter_test(
         return Err("filter produced no comparison".into());
     }
     let (filtered, hash) = train("filtered", &kept)?;
-    let report = crate::matches::run(&out, fast, &filtered, &control, pairs, None)?;
+    let report = crate::matches::run(&out, fast, &filtered, &control, pairs, None, 1)?;
     let summary = serde_json::json!({
         "attempt":n, "actor":a.actor, "control":original, "filtered":hash,
         "before":rows.len(), "after":kept.len()/size_of::<ChessBoard>(),
@@ -515,7 +560,7 @@ pub fn verify(root: &str, fast: &str, pairs: usize, seed: u64) -> Result<()> {
     let mut parent = root.join("initial.nnue");
     run.config.initial(&parent)?;
     let mut summary = String::from("generation\tattempt\twins\tdraws\tlosses\tscore_pct\n");
-    let mut generation = if run.config.from_gen8 { 8 } else { 0 };
+    let mut generation = run.config.first_generation();
     let mut books = vec![root.join("baseline.epd")];
     let mut promoted = vec![];
     for n in 1.. {
@@ -560,8 +605,15 @@ pub fn verify(root: &str, fast: &str, pairs: usize, seed: u64) -> Result<()> {
             fs::create_dir(&pending)?;
             fs::write(pending.join("executable"), &exe)?;
             fs::copy(&book, pending.join("openings.epd"))?;
-            let report =
-                crate::matches::run(&pending, Path::new(fast), &candidate, &parent, pairs, None)?;
+            let report = crate::matches::run(
+                &pending,
+                Path::new(fast),
+                &candidate,
+                &parent,
+                pairs,
+                None,
+                1,
+            )?;
             fs::rename(pending, dest)?;
             report
         };

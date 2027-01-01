@@ -37,6 +37,7 @@ fn zero() -> Vec<u8> {
 const USAGE: &str = "Usage:
   requin-training start RUN FASTCHESS ATTEMPTS GAMES MOVE_MS EPOCHS PAIRS SEED
   requin-training continue32 RUN FASTCHESS ATTEMPTS GAMES MOVE_MS EPOCHS PAIRS SEED GEN8
+  requin-training begin RUN FASTCHESS NETWORK CONFIG.json
   requin-training resume RUN FASTCHESS TOTAL_ATTEMPTS
   requin-training until RUN FASTCHESS UNIX_SECONDS
   requin-training verify RUN FASTCHESS PAIRS SEED
@@ -53,6 +54,14 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut deadline = u64::MAX;
     let (mut series, limit) = match args.as_slice() {
+        [cmd, root, fast, source, settings] if cmd == "begin" => {
+            let config: Config = serde_json::from_slice(&fs::read(settings)?)?;
+            if config.recipe.is_none() || config.clock != matches::CLOCK {
+                return Err(USAGE.into());
+            }
+            Series::open(root, fast, Some((config, Some(Path::new(source)))))?;
+            return Ok(());
+        }
         [cmd, rest @ ..] if cmd == "lab" => return lab::run(rest),
         [cmd, run, n, out, fast, pairs, seed] if cmd == "filter-test" => {
             return series::filter_test(
@@ -111,6 +120,7 @@ fn main() -> Result<()> {
                 move_ms: ms.parse()?,
                 clock: matches::CLOCK.to_owned(),
                 from_gen8: !extra.is_empty(),
+                recipe: None,
                 epochs: epochs.parse()?,
                 pairs: pairs.parse()?,
                 seed: seed.parse()?,
@@ -151,22 +161,23 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         .take_while(|a| a.gate.verdict != matches::Verdict::Promote)
         .count();
     let phase = if cfg.from_gen8 { misses % 4 } else { 0 };
-    let move_ms = cfg.move_ms * [1, 2, 2, 3][phase];
-    let epochs = cfg.epochs + [0, 0, 2, 0][phase];
-    let outcome_weight = [0.5, 0.35, 0.65, 0.25][phase];
+    let mut move_ms = cfg.move_ms * [1, 2, 2, 3][phase];
+    let mut epochs = cfg.epochs + [0, 0, 2, 0][phase];
+    let mut outcome_weight = [0.5, 0.35, 0.65, 0.25][phase];
+    let mut workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(3);
+    let parent = (cfg.continues() || series.generation() > 0).then_some(bytes.as_slice());
+    let mut rate = fit::default_rate(parent.is_some());
+    if let Some(recipe) = &cfg.recipe {
+        (move_ms, epochs, workers) = (cfg.move_ms, cfg.epochs, recipe.workers);
+        (outcome_weight, rate) = (recipe.outcome_weight, recipe.rate);
+    }
     println!(
         "Attempt {n}: {move_ms} ms/move, {epochs} epochs, clock {}",
         cfg.clock
     );
-    let (data, results) = generate(
-        &net,
-        cfg.games,
-        thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(3),
-        move_ms,
-        &mut rng,
-    );
+    let (data, results) = generate(&net, cfg.games, workers, move_ms, &mut rng);
     if data.is_empty() {
         return Err("no quiet positions from completed games".into());
     }
@@ -175,11 +186,15 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     fs::write(&shard, ChessBoard::as_bytes_slice(&data))?;
     drop(data);
     let mut samples = fs::read(&shard)?;
-    for old in series.history.iter().rev().take(3) {
-        if old.actor != net.fingerprint() {
+    let replay = cfg.recipe.as_ref().map_or(3, |recipe| recipe.replay);
+    for old in series.history.iter().rev().take(replay) {
+        if cfg.recipe.is_none() && old.actor != net.fingerprint() {
             break;
         }
         samples.extend(fs::read(series.path(old.id).join("fresh.bin"))?);
+    }
+    if let Some(recipe) = &cfg.recipe {
+        samples = lab::thin(&samples, recipe.extreme_keep, &mut rng)?;
     }
     let (records, []) = samples.as_chunks_mut::<32>() else {
         return Err("incomplete Bullet record".into());
@@ -190,7 +205,6 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     println!(
         "Attempt {n}: {results:?} (white, draw, black, capped), {fresh} new samples, {positions} total"
     );
-    let parent = (cfg.from_gen8 || series.generation() > 0).then_some(bytes.as_slice());
     let (weights, student) = fit::train(
         dir,
         positions,
@@ -198,7 +212,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         rng.random(),
         parent,
         outcome_weight,
-        fit::default_rate(parent.is_some()),
+        rate,
         &probes,
     )?;
     let candidate = dir.join("candidate.nnue");
@@ -210,6 +224,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         &actor,
         cfg.pairs,
         Some(n + cfg.attempt_offset()),
+        cfg.concurrency(),
     )?;
     println!("Attempt {n}: {gate:?}");
     let baseline = if gate.verdict == matches::Verdict::Promote {
@@ -223,6 +238,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
             &series.root.join("initial.nnue"),
             cfg.baseline_pairs(),
             None,
+            cfg.concurrency(),
         )?)
     } else {
         None

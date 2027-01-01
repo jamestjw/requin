@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
@@ -82,6 +83,7 @@ pub fn run(
     champion: &Path,
     pairs: usize,
     attempt: Option<usize>,
+    concurrency: usize,
 ) -> Result<Report> {
     play(
         dir,
@@ -89,6 +91,7 @@ pub fn run(
         candidate,
         Opponent::Network(champion, attempt),
         pairs,
+        concurrency,
     )
 }
 
@@ -99,7 +102,14 @@ pub fn benchmark(
     reference: &Path,
     pairs: usize,
 ) -> Result<Report> {
-    play(dir, fastchess, network, Opponent::Blunder(reference), pairs)
+    play(
+        dir,
+        fastchess,
+        network,
+        Opponent::Blunder(reference),
+        pairs,
+        1,
+    )
 }
 
 enum Opponent<'a> {
@@ -113,12 +123,13 @@ fn play(
     candidate: &Path,
     opponent: Opponent<'_>,
     pairs: usize,
+    concurrency: usize,
 ) -> Result<Report> {
     let (champion, attempt, clock) = match opponent {
         Opponent::Network(path, attempt) => (path, attempt, CLOCK),
         Opponent::Blunder(path) => (path, None, crate::ratings::CLOCK),
     };
-    if pairs == 0 || pairs.checked_mul(2).is_none() || attempt == Some(0) {
+    if pairs == 0 || concurrency == 0 || pairs.checked_mul(2).is_none() || attempt == Some(0) {
         return Err("match requires a valid pair count and a nonzero SPRT attempt".into());
     }
     let exe = std::env::current_exe()?;
@@ -155,7 +166,7 @@ fn play(
         "-games",
         "2",
         "-concurrency",
-        "1",
+        &concurrency.to_string(),
         "-openings",
         "file=openings.epd",
         "format=epd",
@@ -261,7 +272,7 @@ fn check(
     if openings.len() != pairs {
         return Err("openings.epd must contain one position for each pair".into());
     }
-    let report = parse_events(
+    let (report, games) = parse_events(
         BufReader::new(File::open(dir.join(EVENTS))?),
         &openings,
         sprt,
@@ -270,7 +281,7 @@ fn check(
     .map_err(|err| format!("{}: {err}", dir.join(EVENTS).display()))?;
     validate_pgn(
         BufReader::new(File::open(dir.join(PGN))?),
-        report.wins + report.draws + report.losses,
+        &games,
         [&format!("requin NNUE {candidate}"), opponent],
     )?;
     Ok(report)
@@ -301,12 +312,14 @@ fn save_stdout(
     Ok(())
 }
 
+/// Scores complete pairs only. Concurrent games may interleave, and an SPRT verdict may
+/// leave the other running games unfinished.
 fn parse_events(
     input: impl BufRead,
     openings: &[impl AsRef<str>],
     sprt: bool,
     clock: &str,
-) -> Result<Report> {
+) -> Result<(Report, BTreeSet<usize>)> {
     let mut events = input
         .lines()
         .enumerate()
@@ -322,7 +335,7 @@ fn parse_events(
         resumed: false,
         variant,
         tournament_type,
-        concurrency: 1,
+        concurrency: concurrency @ 1..,
         sprt: started_sprt,
         pgn,
     }) = events.next().transpose()?
@@ -339,24 +352,11 @@ fn parse_events(
         return Err("unexpected tournament settings".into());
     }
 
-    let mut report = Report {
-        wins: 0,
-        draws: 0,
-        losses: 0,
-        penta: [0; 5],
-        verdict: Verdict::Inconclusive,
-    };
-    let mut finished = 0;
-    let mut first_score = 0;
+    let mut running = BTreeSet::new();
+    let mut started = BTreeSet::new();
+    let mut aborted = false;
+    let mut scores = BTreeMap::new();
     while let Some(event) = events.next().transpose()? {
-        let expected_game = finished + 1;
-        let pair_index = finished / 2;
-        let candidate_white = finished % 2 == 0;
-        let (expected_white, expected_black) = if candidate_white {
-            (CANDIDATE, CHAMPION)
-        } else {
-            (CHAMPION, CANDIDATE)
-        };
         match event {
             Event::GameStarted {
                 game,
@@ -368,14 +368,24 @@ fn parse_events(
                 white_tc,
                 black_tc,
             } => {
-                if game != expected_game
-                    || round != pair_index + 1
+                let index = game.checked_sub(1).ok_or("game zero")?;
+                let (expected_white, expected_black) = if index % 2 == 0 {
+                    (CANDIDATE, CHAMPION)
+                } else {
+                    (CHAMPION, CANDIDATE)
+                };
+                if aborted
+                    || !started.insert(game)
+                    || !running.insert(game)
+                    || running.len() > concurrency
+                    || game > started.len() + concurrency
+                    || round != index / 2 + 1
                     || white != expected_white
                     || black != expected_black
                     || !opening.is_empty()
                     || white_tc != clock
                     || black_tc != clock
-                    || !openings.get(pair_index).is_some_and(|epd| {
+                    || !openings.get(index / 2).is_some_and(|epd| {
                         epd.as_ref()
                             .split_ascii_whitespace()
                             .eq(start_fen.split_ascii_whitespace().take(4))
@@ -386,65 +396,91 @@ fn parse_events(
                     )
                     .into());
                 }
-                let score = game_score(events.next().transpose()?, game, candidate_white)?;
-                match score {
-                    0 => report.losses += 1,
-                    1 => report.draws += 1,
-                    2 => report.wins += 1,
-                    _ => unreachable!(),
+            }
+            Event::GameFinished {
+                game,
+                result,
+                termination,
+                reason,
+                pgn_game_id,
+            } => {
+                if !running.remove(&game) || pgn_game_id != Some(game) {
+                    return Err(format!("missing start or PGN for game {game}").into());
                 }
-                if candidate_white {
-                    first_score = score;
-                } else {
-                    report.penta[first_score + score] += 1;
+                let score = game_score(&result, &termination, &reason, game, game % 2 == 1)?;
+                scores.insert(game, score);
+            }
+            Event::GameAborted { game, reason } => {
+                if !sprt || !running.remove(&game) {
+                    return Err(format!("game {game} aborted: {reason}").into());
                 }
-                finished += 1;
+                aborted = true;
             }
             Event::TournamentFinished { reason, resumable } => {
-                if resumable || finished == 0 || !candidate_white || events.next().is_some() {
-                    return Err("invalid tournament completion or incomplete pair".into());
+                if resumable || events.next().is_some() {
+                    return Err("invalid tournament completion".into());
                 }
-                report.verdict = match (reason.as_str(), sprt) {
+                let is_complete = scores.len() == total_games;
+                let verdict = match (reason.as_str(), sprt) {
                     ("sprt_h1", true) => Verdict::Promote,
                     ("sprt_h0", true) => Verdict::Reject,
-                    ("completed", true) if finished == total_games => Verdict::Inconclusive,
-                    ("completed", false) if finished == total_games => Verdict::Fixed,
+                    ("completed", true) if is_complete => Verdict::Inconclusive,
+                    ("completed", false) if is_complete => Verdict::Fixed,
                     _ => {
                         return Err(format!(
-                            "tournament stopped after {finished}/{total_games} games ({reason})"
+                            "tournament stopped after {}/{total_games} games ({reason})",
+                            scores.len()
                         )
                         .into());
                     }
                 };
-                return Ok(report);
+                let report = tally(&scores, verdict);
+                if report.penta.iter().sum::<usize>() == 0 {
+                    return Err("tournament finished without a complete pair".into());
+                }
+                return Ok((report, scores.into_keys().collect()));
             }
-            _ => {
-                return Err(format!(
-                    "expected game {expected_game} to start or tournament to finish"
-                )
-                .into());
+            Event::TournamentStarted { .. } => {
+                return Err("tournament started twice".into());
             }
         }
     }
     Err("missing tournament completion event".into())
 }
 
-fn game_score(event: Option<Event>, game_id: usize, candidate_white: bool) -> Result<usize> {
-    let (result, termination, reason) = match event {
-        Some(Event::GameFinished {
-            game,
-            result,
-            termination,
-            reason,
-            pgn_game_id,
-        }) if game == game_id && pgn_game_id == Some(game) => (result, termination, reason),
-        Some(Event::GameAborted { game, reason }) => {
-            return Err(format!("game {game} aborted: {reason}").into());
-        }
-        _ => return Err(format!("missing PGN or finish event for game {game_id}").into()),
+fn tally(scores: &BTreeMap<usize, usize>, verdict: Verdict) -> Report {
+    let mut report = Report {
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        penta: [0; 5],
+        verdict,
     };
+    for (&game, &first) in scores.iter().filter(|(game, _)| *game % 2 == 1) {
+        let Some(&second) = scores.get(&(game + 1)) else {
+            continue;
+        };
+        for score in [first, second] {
+            match score {
+                0 => report.losses += 1,
+                1 => report.draws += 1,
+                _ => report.wins += 1,
+            }
+        }
+        report.penta[first + second] += 1;
+    }
+    report
+}
+
+fn game_score(
+    result: &str,
+    termination: &str,
+    reason: &str,
+    game_id: usize,
+    candidate_white: bool,
+) -> Result<usize> {
     if termination == "time_forfeit" {
-        let (loser, score) = match result.as_str() {
+        let (loser, score) = match result {
             "1-0" => ("Black", 2),
             "0-1" => ("White", 0),
             _ => return Err(format!("invalid timeout result for game {game_id}").into()),
@@ -462,7 +498,7 @@ fn game_score(event: Option<Event>, game_id: usize, candidate_white: bool) -> Re
     if termination != "normal" {
         return Err(format!("game {game_id} ended abnormally ({termination}): {reason}").into());
     }
-    let white_score = match (result.as_str(), reason.as_str()) {
+    let white_score = match (result, reason) {
         ("1-0", "White mates") => 2,
         ("0-1", "Black mates") => 0,
         (
@@ -485,26 +521,28 @@ fn game_score(event: Option<Event>, game_id: usize, candidate_white: bool) -> Re
     })
 }
 
-fn validate_pgn(pgn: impl BufRead, games: usize, fingerprints: [&str; 2]) -> Result<()> {
-    let mut tags = (1..=games).flat_map(|n| {
-        let white = (n - 1) % 2;
-        [
-            format!("[GameId \"{n}\"]"),
-            format!("[EngineWhiteName \"{}\"]", fingerprints[white]),
-            format!("[EngineBlackName \"{}\"]", fingerprints[1 - white]),
-        ]
-    });
+fn validate_pgn(pgn: impl BufRead, games: &BTreeSet<usize>, fingerprints: [&str; 2]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut expected: Vec<String> = Vec::new();
     for line in pgn.lines() {
         let line = line?;
-        if (line.starts_with("[GameId ")
-            || line.starts_with("[EngineWhiteName ")
-            || line.starts_with("[EngineBlackName "))
-            && tags.next().as_ref() != Some(&line)
+        if let Some(id) = line.strip_prefix("[GameId \"") {
+            let id: usize = id.trim_end_matches("\"]").parse()?;
+            if !expected.is_empty() || !games.contains(&id) || !seen.insert(id) {
+                return Err(format!("{PGN} has an unexpected game: {line}").into());
+            }
+            let white = (id + 1) % 2;
+            expected = vec![
+                format!("[EngineBlackName \"{}\"]", fingerprints[1 - white]),
+                format!("[EngineWhiteName \"{}\"]", fingerprints[white]),
+            ];
+        } else if (line.starts_with("[EngineWhiteName ") || line.starts_with("[EngineBlackName "))
+            && expected.pop().as_ref() != Some(&line)
         {
-            return Err(format!("{PGN} has an unexpected game or engine: {line}").into());
+            return Err(format!("{PGN} has an unexpected engine: {line}").into());
         }
     }
-    if tags.next().is_some() {
+    if !expected.is_empty() || seen != *games {
         return Err(format!("{PGN} is missing completed games").into());
     }
     Ok(())
@@ -563,7 +601,7 @@ mod tests {
             .map(Value::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        parse_events(text.as_bytes(), &OPENINGS, sprt, CLOCK)
+        parse_events(text.as_bytes(), &OPENINGS, sprt, CLOCK).map(|(report, _)| report)
     }
 
     #[test]
@@ -594,6 +632,25 @@ mod tests {
             events.push(end);
             assert!(read(&events, true).is_err());
         }
+    }
+
+    #[test]
+    fn concurrent_games_score_complete_pairs_only() {
+        let base = transcript(true);
+        let mut events: Vec<_> = [0, 1, 3, 4, 5, 2, 6].map(|i| base[i].clone()).into();
+        let end = json!({"event": "tournament_finished", "reason": "sprt_h1", "resumable": false});
+        let abort = json!({"event": "game_aborted", "game": 4, "reason": "stopped"});
+        events.extend([base[7].clone(), abort, end]);
+        assert!(
+            read(&events, true).is_err(),
+            "two games ran at concurrency one"
+        );
+        events[0]["concurrency"] = json!(2);
+        let report = read(&events, true).unwrap();
+        assert_eq!((report.wins, report.draws, report.losses), (2, 0, 0));
+        assert_eq!(report.penta, [0, 0, 0, 0, 1]);
+        events[9]["reason"] = json!("completed");
+        assert!(read(&events, true).is_err());
     }
 
     #[test]
@@ -658,9 +715,9 @@ mod tests {
     fn requires_each_reported_game_in_the_pgn() {
         let pgn = b"[GameId \"1\"]\n[EngineWhiteName \"requin NNUE a\"]\n[EngineBlackName \"requin NNUE b\"]\n";
         let names = ["requin NNUE a", "requin NNUE b"];
-        assert!(validate_pgn(&pgn[..], 1, names).is_ok());
-        assert!(validate_pgn(&pgn[..], 2, names).is_err());
-        assert!(validate_pgn(&pgn[..], 1, [names[1], names[0]]).is_err());
+        assert!(validate_pgn(&pgn[..], &BTreeSet::from([1]), names).is_ok());
+        assert!(validate_pgn(&pgn[..], &BTreeSet::from([1, 2]), names).is_err());
+        assert!(validate_pgn(&pgn[..], &BTreeSet::from([1]), [names[1], names[0]]).is_err());
     }
 
     #[test]

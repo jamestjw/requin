@@ -95,6 +95,19 @@ fn score_of(row: &[u8; RECORD]) -> i16 {
     i16::from_ne_bytes([row[at], row[at + 1]])
 }
 
+/// Drops a share of positions scored at least ten pawns from equal.
+pub fn thin(bytes: &[u8], keep: f64, rng: &mut StdRng) -> Result<Vec<u8>> {
+    let (rows, []) = bytes.as_chunks::<RECORD>() else {
+        return Err("partial training record".into());
+    };
+    Ok(rows
+        .iter()
+        .filter(|row| score_of(row).unsigned_abs() < 1000 || rng.random_bool(keep))
+        .flatten()
+        .copied()
+        .collect())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fit(
     parent: &Path,
@@ -116,12 +129,13 @@ fn fit(
     let parent = fs::read(parent)?;
     let actor = Network::decode(&parent)?.fingerprint().to_owned();
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut rows = Vec::new();
+    let mut bytes = Vec::new();
     for path in data {
-        rows.extend(records(Path::new(path))?);
+        bytes.extend(records(Path::new(path))?.into_flattened());
     }
-    let before = rows.len();
-    rows.retain(|row| score_of(row).unsigned_abs() < 1000 || rng.random_bool(keep));
+    let before = bytes.len() / RECORD;
+    let mut bytes = thin(&bytes, keep, &mut rng)?;
+    let (rows, _) = bytes.as_chunks_mut::<RECORD>();
     rows.shuffle(&mut rng);
     fs::create_dir(out)?;
     fs::write(out.join("train.bin"), rows.as_flattened())?;
@@ -220,7 +234,7 @@ fn duel(nets: [&Path; 2], out: &Path, fast: &Path, pairs: usize, seed: u64) -> R
     fs::create_dir(out)?;
     let book = out.join("openings.epd");
     play::openings(&book, pairs, &mut StdRng::seed_from_u64(seed))?;
-    let report = matches::run(out, fast, nets[0], nets[1], pairs, None)?;
+    let report = matches::run(out, fast, nets[0], nets[1], pairs, None, 1)?;
     let summary = json!({
         "a": series::digest(nets[0])?, "b": series::digest(nets[1])?,
         "clock": matches::CLOCK, "pairs": pairs, "seed": seed,
