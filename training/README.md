@@ -1,6 +1,6 @@
 # Train Requin from its own games
 
-[Historical results before the switch to clocks](RESULTS.md)
+[Results so far](RESULTS.md)
 
 Run these commands from the repository root. You need Rust 1.95, Git, Make,
 and a C++17 compiler for fastchess. The first build fetches the pinned source
@@ -144,7 +144,8 @@ count. A parent with one set starts all eight from that set.
 A JSON recipe fixes the settings for every attempt. `begin` records the starting
 network's BLAKE2b-256 fingerprint and copies any inherited shards into the run.
 `overnight.sh` freezes the binaries into
-the run directory, starts the series, and stops after the given time.
+the run directory, starts the series, and stops after the given time. On a Mac
+it also keeps the machine awake.
 Call it again with only the first two arguments to resume.
 
 ```sh
@@ -152,6 +153,9 @@ nohup training/overnight.sh target/bulk "$end_unix_seconds" \
   "$small" "$fast" generation14.nnue training/recipes/bulk32-g14.json \
   older.bin newer.bin &
 ```
+
+[full64.json](recipes/full64.json) is the current recipe for 64 units. It replays
+every shard, because more data has helped more than any other change.
 
 | Field | Meaning |
 |---|---|

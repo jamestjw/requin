@@ -1,4 +1,80 @@
-# Organic self-play: seed 20261231
+# Organic self-play results
+
+Every network descends from zero weights through this project's own games.
+Newest results come first.
+
+## Timed series, 1 January 2027
+
+Promotion requires a fastchess SPRT pass at 1+0.01 against the current champion.
+
+| Generation | Series | Units | W/D/L vs champion | Score |
+|---:|---|---:|---:|---:|
+|9|timed-20261231|32|190/29/41|78.65%|
+|10|timed-20261231|32|235/66/125|62.91%|
+|11|timed-20261231|32|178/33/51|74.24%|
+|12|timed-20261231|32|310/110/198|59.06%|
+|13|timed-20261231|32|346/101/231|58.48%|
+|14|lab gate|32|91/5/10|88.21%|
+|15|bulk-20270101|32|77/25/32|66.79%|
+|16|bulk-20270101|32|141/73/82|59.97%|
+|17|bulk-20270101|32|170/90/106|58.74%|
+|18|bulk-20270101|32|182/87/121|57.82%|
+|19|bulk-20270101|32|346/176/266|55.08%|
+|20|bulk-20270101|32|443/245/354|54.27%|
+|21|lab gate|64|107/40/61|61.06%|
+|22|bulk64-20270101|64|369/237/308|53.34%|
+|23|bulk64-20270101|64|310/160/242|54.78%|
+
+An SPRT stops early when a candidate is doing well, so these scores overstate
+each step. The other four timed-20261231 attempts did not pass. In bulk64-20270101,
+attempt 2 was rejected at 50.53% and attempt 4 ended inconclusive at 52.12%
+over 2,048 games.
+
+### Ratings against other engines
+
+256 games per row at 2+0.02, on the December 25, 2026 CCRL Blitz scale. The
+ranges are 95% match noise only. They leave out the uncertainty of comparing
+across hardware and clocks.
+
+| Generation | Opponent | Listed | Score | Estimate |
+|---:|---|---:|---:|---:|
+|14|Blunder 7.1.0|2387|78.1%|2608 (2566–2656)|
+|14|Weiss 1.0|2896|27.5%|2728 (2684–2768)|
+|21|Blunder 7.1.0|2387|94.1%|2869 (2803–2971)|
+|21|Weiss 1.0|2896|64.5%|2999 (2963–3038)|
+
+Weiss 1.0 lost two of its games against generation 14 on time. Scores far
+from 50% give less reliable estimates.
+
+### Recipe matches
+
+1,024 games per row at 1+0.01 unless noted, with 95% ranges.
+
+| Change | Against | Elo |
+|---|---|---:|
+|515k positions, 5% weight on results|Generation 13|+337 (+310, +368)|
+|Keep 30% of positions scored at 1,000 cp or more|Keep all|−11 (−27, +6)|
+|8 output buckets|1 output|+9 (−7, +25)|
+|25% shuffled starts, no castling, early game end|Standard starts|+2 (−14, +19)|
+|64 units, fresh weights, 2.06M positions|Generation 19, 32 units|+51 (+34, +67)|
+|Evaluations × 0.75|Generation 21|−5 (−20, +10)|
+|Evaluations × 1.33|Generation 21|+3 (−12, +18)|
+|128 units, fresh weights, 2.53M positions|Generation 23, 64 units|−19 (−37, −1), 820 games|
+
+The 128-unit match was cut off by a time limit, not by its score.
+
+### What limited progress
+
+- **Training target:** the earlier recipe gave results half the weight with
+  about 33,000 positions per attempt. Those networks predicted held-out games
+  worse than their parents. A 5% weight and far more data fixed that.
+- **Data volume:** two 128-unit networks took the same number of training steps,
+  one on the newest 1.3M positions and one on all 2.5M. Their errors on a
+  held-out batch were 0.030958 and 0.030418. One 64-unit generation lowers the same
+  error by about 0.0001, so `full64.json` generates six times as many games
+  per attempt and replays every shard.
+
+## Fixed-depth series: seed 20261231
 
 Both series used the [training protocol](README.md) with 384 games per
 attempt, depth two, six epochs and a 256-pair SPRT cap. The 128-unit
@@ -28,7 +104,7 @@ each predecessor were 98.05%, 100%, 92.97%, 76.17%, 74.61%, 63.67%,
 62.89% and 63.28%. Both series together generated 597,677 fresh samples
 from 10,368 self-play starts and played 9,906 SPRT games.
 
-## Width
+### Width
 
 The first 32- and 128-unit students used identical shuffled files of 6,020
 positions (SHA-256 `f0248d82e72cba6d3c29e456638abd43f944c80b5d893826a075eff30a986ee7`).
@@ -56,7 +132,7 @@ same opponent. Each match used 256 new pairs. The two retained champions
 come from attempts 11 and 9 respectively. The cross-series games were
 fixed checks, so both series retain their own SPRT champions.
 
-## Timed comparison with origin/main
+### Timed comparison with origin/main
 
 The comparison used `origin/main` at `4ed790a206b5c794f4615f3a6986c63c1b9802ff`
 with its bundled network, built with `cargo +1.95.0 build --release --locked`.
@@ -81,7 +157,7 @@ The two closest references for each player suggest a gap of roughly
 the accuracy of that subtraction. The direct match confirms a large gap
 but contains too few points for generation 11 to measure its size reliably.
 
-### 32-unit trajectory against Blunder 5.0.0
+#### 32-unit trajectory against Blunder 5.0.0
 
 The same timed benchmark covered the archived generations and their
 timed successors. Generations 9–11 passed timed SPRTs on attempts 1, 2
@@ -101,7 +177,7 @@ and 4. The first few scores are too close to zero for stable Elo estimates.
 |10|26/7/31|46.09%|
 |11|38/6/20|64.06%|
 
-## Extreme-score sampling pilot
+### Extreme-score sampling pilot
 
 Across the first five timed attempts (165,353 fresh records), repeated
 side-to-move piece placements within each batch ranged from 1.59% to

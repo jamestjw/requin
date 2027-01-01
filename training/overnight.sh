@@ -19,7 +19,9 @@ cd "$run"
 exec >>overnight.log 2>&1
 date
 if command -v caffeinate >/dev/null; then
-    caffeinate -i ./trainer until series ./fastchess "$until"
+    # A Mac that is only half awake ignores -i, so wake it fully and hold system sleep off too.
+    caffeinate -u -t 5 &
+    caffeinate -ims ./trainer until series ./fastchess "$until"
 else
     ./trainer until series ./fastchess "$until"
 fi
