@@ -78,6 +78,11 @@ pub fn run(args: &[String]) -> Result<()> {
             seed.parse()?,
             data,
         ),
+        [cmd, net, factor, out] if cmd == "scale" => {
+            let scaled = fit::scale_output(&fs::read(net)?, factor.parse()?)?;
+            println!("{}", Network::decode(&scaled)?.fingerprint());
+            Ok(fs::write(out, scaled)?)
+        }
         [cmd, data @ ..] if cmd == "coverage" && !data.is_empty() => coverage(data),
         [cmd, data, nets @ ..] if cmd == "loss" && !nets.is_empty() => loss(Path::new(data), nets),
         [cmd, a, b, out, fast, pairs, seed, concurrency] if cmd == "match" || cmd == "gate" => {

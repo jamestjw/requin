@@ -227,6 +227,31 @@ fn load(bytes: &[u8]) -> Result<[Vec<f32>; 4]> {
     ])
 }
 
+/// Multiplies every evaluation by `factor`, which has the same effect on search as
+/// dividing its centipawn margins by it.
+pub fn scale_output(bytes: &[u8], factor: f64) -> Result<Vec<u8>> {
+    let split = HEADER + 2 * (768 + 1) * WIDTH;
+    if load(bytes).is_err() || !(0.1..=10.0).contains(&factor) {
+        return Err("expected a network of this width and a factor from 0.1 to 10".into());
+    }
+    let buckets = (bytes.len() - split) / (4 * WIDTH + 4);
+    let (head, output) = bytes.split_at(split);
+    let (weights, biases) = output.split_at(4 * WIDTH * buckets);
+    let mut scaled = head.to_vec();
+    for pair in weights.chunks_exact(2) {
+        let weight = (f64::from(i16::from_le_bytes([pair[0], pair[1]])) * factor).round();
+        if weight.abs() > f64::from(i16::MAX) {
+            return Err("a scaled weight does not fit".into());
+        }
+        scaled.extend((weight as i16).to_le_bytes());
+    }
+    for bias in biases.as_chunks::<4>().0 {
+        let bias = f64::from(i32::from_le_bytes(*bias)) * factor;
+        scaled.extend((bias.round() as i32).to_le_bytes());
+    }
+    Ok(scaled)
+}
+
 fn initialise(trainer: &mut Trainer, seed: u64, parent: Option<&[u8]>) -> Result<()> {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut saved = parent.map(load).transpose()?.map(IntoIterator::into_iter);
@@ -294,6 +319,24 @@ fn verify_parity(trainer: &mut Trainer, net: &Network, probes: &[String]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaling_changes_scores_by_the_factor() {
+        let mut body = vec![0; 2 * WIDTH * (768 + 1 + 2 * BUCKETS)];
+        for _ in 0..BUCKETS {
+            body.extend((i32::from(QA) * QB / 2).to_le_bytes());
+        }
+        let bytes = encode(b"OXNNUE03", &body);
+        let (pos, _) = Position::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+        let score = |bytes: &[u8]| {
+            let net = Network::decode(bytes).unwrap();
+            let score = Accumulators::new(&net, &pos).evaluate(0, &pos);
+            score as f64
+        };
+        let ratio = score(&scale_output(&bytes, 1.5).unwrap()) / score(&bytes);
+        assert!((ratio - 1.5).abs() < 0.02);
+        assert_eq!(scale_output(&bytes, 1.0).unwrap(), bytes);
+    }
 
     #[test]
     fn buckets_agree_with_the_engine() {

@@ -197,7 +197,8 @@ clean outcomes. `loss` reports squared error against
 the game result, the search score and their average. Use it to discard weak
 recipes. Its last column splits the average by output bucket. Then decide with `match`, which reports Elo and a 95% interval over
 opening pairs. `coverage` lists positions, distinct boards, king placements and
-results for each output bucket, so check it before adding buckets. Use at least 512 pairs to choose between recipes. `gate` takes
+results for each output bucket, so check it before adding buckets. Use at least 512 pairs to choose between recipes. `scale` multiplies a network's evaluations,
+which tests whether the search margins suit its score range. `gate` takes
 the same arguments and runs the first-attempt SPRT.
 
 ## Estimate strength against other engines
