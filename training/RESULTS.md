@@ -55,3 +55,48 @@ generation eight scored 281/39/192 (58.69%, seed 480518) against that
 same opponent. Each match used 256 new pairs. The two retained champions
 come from attempts 11 and 9 respectively. The cross-series games were
 fixed checks, so both series retain their own SPRT champions.
+
+## Timed comparison with origin/main
+
+The comparison used `origin/main` at `4ed790a206b5c794f4615f3a6986c63c1b9802ff`
+with its bundled network, built with `cargo +1.95.0 build --release --locked`.
+All matches used the same 32 generated openings (seed 2026123105), both
+colors, 2 seconds plus 20 ms per move, one thread and 4 MB of hash.
+No tablebases or external books were enabled. These games are evaluation
+only. The [ratings protocol](README.md#optional-strength-trajectory)
+uses the December 25, 2026 CCRL Blitz list as a reference.
+
+| Player | Opponent | Listed Elo | W/D/L | Score | Local estimate |
+|---|---|---:|---:|---:|---:|
+|main|Blunder 5.0.0|2016|61/2/1|96.88%|Near sweep|
+|main|Weiss 1.0|2896|56/4/4|90.63%|3290|
+|main|Weiss 2.0|3319|47/5/12|77.34%|3532|
+|main|Stockfish 11|3564|27/16/21|54.69%|3597|
+|main|Organic generation 11|—|63/1/0|99.22%|Near sweep|
+|Organic generation 11|Blunder 5.0.0|2016|38/6/20|64.06%|2116|
+|Organic generation 11|Blunder 6.1.0|2105|37/5/22|61.72%|2188|
+
+The two closest references for each player suggest a gap of roughly
+1,400 points. Different clocks, hardware, opponents and openings limit
+the accuracy of that subtraction. The direct match confirms a large gap
+but contains too few points for generation 11 to measure its size reliably.
+
+### 32-unit trajectory against Blunder 5.0.0
+
+The same timed benchmark covered the archived generations and their
+timed successors. Generations 9–11 passed timed SPRTs on attempts 1, 2
+and 4. The first few scores are too close to zero for stable Elo estimates.
+
+| Generation | W/D/L | Score |
+|---:|---:|---:|
+|1|1/0/63|1.56%|
+|2|0/1/63|0.78%|
+|3|4/0/60|6.25%|
+|4|5/0/59|7.81%|
+|5|10/1/53|16.41%|
+|6|12/0/52|18.75%|
+|7|7/2/55|12.50%|
+|8|19/5/40|33.59%|
+|9|24/3/37|39.84%|
+|10|26/7/31|46.09%|
+|11|38/6/20|64.06%|
