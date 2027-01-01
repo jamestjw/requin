@@ -24,11 +24,18 @@ Promotion requires a fastchess SPRT pass at 1+0.01 against the current champion.
 |21|lab gate|64|107/40/61|61.06%|
 |22|bulk64-20270101|64|369/237/308|53.34%|
 |23|bulk64-20270101|64|310/160/242|54.78%|
+|24|full64-20270101|64|106/68/68|57.85%|
+|25|full64-20270101|64|361/231/294|53.78%|
+|26|full64-20270101|64|230/131/173|55.34%|
+|27|full64-20270101|64|283/214/225|54.02%|
+|28|lab gate|128|117/48/81|57.32%|
 
 An SPRT stops early when a candidate is doing well, so these scores overstate
 each step. The other four timed-20261231 attempts did not pass. In bulk64-20270101,
 attempt 2 was rejected at 50.53% and attempt 4 ended inconclusive at 52.12%
-over 2,048 games.
+over 2,048 games. All four full64-20270101 attempts passed. They used 24,576 games
+each and replayed every shard, up to 8.6M positions. Over 256 games each,
+generations 24 to 27 scored 60.35%, 60.94%, 69.92% and 68.16% against generation 23.
 
 ### Ratings against other engines
 
@@ -42,9 +49,21 @@ across hardware and clocks.
 |14|Weiss 1.0|2896|27.5%|2728 (2684–2768)|
 |21|Blunder 7.1.0|2387|94.1%|2869 (2803–2971)|
 |21|Weiss 1.0|2896|64.5%|2999 (2963–3038)|
+|25|Weiss 1.0|2896|73.8%|3076 (3037–3120)|
+|25|Weiss 2.0|3319|44.9%|3284 (3250–3316)|
+|28|Weiss 2.0|3319|49.6%|3316 (3282–3351)|
 
-Weiss 1.0 lost two of its games against generation 14 on time. Scores far
-from 50% give less reliable estimates.
+On time, Weiss 1.0 lost two games to generation 14, and Weiss 2.0 lost one to
+generation 25 and two to generation 28. Scores far
+from 50% give less reliable estimates. Weiss 1.0 and 2.0 disagree by about 200
+points here, so compare generations through the same opponent.
+
+### Gap to main's network
+
+At 1+0.01 with the same search, generation 28 scored 84/49/379 (21.2%) against
+`origin/main`'s bundled network over 512 games: −228 Elo (−259 to −200).
+`origin/main` also has the correction history search change from #35, which this
+branch lacks. That network was only an opponent here, never a source of data.
 
 ### Recipe matches
 
@@ -59,9 +78,13 @@ from 50% give less reliable estimates.
 |64 units, fresh weights, 2.06M positions|Generation 19, 32 units|+51 (+34, +67)|
 |Evaluations × 0.75|Generation 21|−5 (−20, +10)|
 |Evaluations × 1.33|Generation 21|+3 (−12, +18)|
+|15% weight on results, same start and data as generation 24|Generation 24, 5% weight|−19 (−34, −4)|
 |128 units, fresh weights, 2.53M positions|Generation 23, 64 units|−19 (−37, −1), 820 games|
+|128 units, 7.25M positions|Generation 26, 64 units, same data|+42 (+25, +58)|
 
-The 128-unit match was cut off by a time limit, not by its score.
+The 820-game match was cut off by a time limit, not by its score. The later
+128-unit network trained in two stages, first on 4.4M positions and then on all
+7.25M, so it also had more passes over the data than generation 26's last step.
 
 ### What limited progress
 
@@ -73,6 +96,11 @@ The 128-unit match was cut off by a time limit, not by its score.
   held-out batch were 0.030958 and 0.030418. One 64-unit generation lowers the same
   error by about 0.0001, so `full64.json` generates six times as many games
   per attempt and replays every shard.
+- **Width:** 64 and 128 units tied on held-out error throughout, yet 128 units
+  lost at 2.5M positions and won clearly at 7.25M. Held-out error alone does not
+  settle a recipe. The 15% result weight also predicted games better and played worse.
+- **Schedule:** twice the epochs or twice the learning rate changed held-out error
+  by less than 0.00004.
 
 ## Fixed-depth series: seed 20261231
 

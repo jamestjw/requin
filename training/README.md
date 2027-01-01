@@ -154,8 +154,9 @@ nohup training/overnight.sh target/bulk "$end_unix_seconds" \
   older.bin newer.bin &
 ```
 
-[full64.json](recipes/full64.json) is the current recipe for 64 units. It replays
+[full128.json](recipes/full128.json) is the current recipe, for 128 units. It replays
 every shard, because more data has helped more than any other change.
+[full64.json](recipes/full64.json) is the same recipe for 64.
 
 | Field | Meaning |
 |---|---|
