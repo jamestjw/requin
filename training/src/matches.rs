@@ -13,6 +13,7 @@ const CHAMPION: &str = "Champion";
 const PGN: &str = "games.pgn";
 const LOG: &str = "fastchess.log";
 const EVENTS: &str = "events.ndjson";
+pub const CLOCK: &str = "1+0.01";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Report {
@@ -79,14 +80,11 @@ pub fn run(
     fastchess: &Path,
     candidate: &Path,
     champion: &Path,
-    depth: i32,
     pairs: usize,
     attempt: Option<usize>,
 ) -> Result<Report> {
-    if depth < 1 || pairs == 0 || pairs.checked_mul(2).is_none() || attempt == Some(0) {
-        return Err(
-            "match requires positive depth, a valid pair count, and a nonzero SPRT attempt".into(),
-        );
+    if pairs == 0 || pairs.checked_mul(2).is_none() || attempt == Some(0) {
+        return Err("match requires a valid pair count and a nonzero SPRT attempt".into());
     }
     let exe = std::env::current_exe()?;
     let exe = exe.to_str().ok_or("engine executable path is not UTF-8")?;
@@ -105,7 +103,7 @@ pub fn run(
     }
     cmd.args([
         "-each",
-        &format!("depth={depth}"),
+        &format!("tc={CLOCK}"),
         "option.Threads=1",
         "option.Hash=4",
         "-rounds",
@@ -293,8 +291,8 @@ fn parse_events(input: impl BufRead, openings: &[impl AsRef<str>], sprt: bool) -
                     || white != expected_white
                     || black != expected_black
                     || !opening.is_empty()
-                    || white_tc != "-"
-                    || black_tc != "-"
+                    || white_tc != CLOCK
+                    || black_tc != CLOCK
                     || !openings.get(pair_index).is_some_and(|epd| {
                         epd.as_ref()
                             .split_ascii_whitespace()
@@ -363,6 +361,22 @@ fn game_score(event: Option<Event>, game_id: usize, candidate_white: bool) -> Re
         }
         _ => return Err(format!("missing PGN or finish event for game {game_id}").into()),
     };
+    if termination == "time_forfeit" {
+        let (loser, score) = match result.as_str() {
+            "1-0" => ("Black", 2),
+            "0-1" => ("White", 0),
+            _ => return Err(format!("invalid timeout result for game {game_id}").into()),
+        };
+        if reason
+            .strip_prefix(&format!("{loser} loses on time ("))
+            .and_then(|s| s.strip_suffix("ms overrun)"))
+            .and_then(|ms| ms.parse::<u64>().ok())
+            .is_none()
+        {
+            return Err(format!("inconsistent timeout for game {game_id}").into());
+        }
+        return Ok(if candidate_white { score } else { 2 - score });
+    }
     if termination != "normal" {
         return Err(format!("game {game_id} ended abnormally ({termination}): {reason}").into());
     }
@@ -451,7 +465,7 @@ mod tests {
             events.push(json!({
                 "event": "game_started", "game": game, "round": round, "white": white, "black": black,
                 "start_fen": format!("{} 0 1", OPENINGS[round - 1]), "opening": [], "wtime": null, "btime": null,
-                "tc": "-", "white_tc": "-", "black_tc": "-",
+                "tc": CLOCK, "white_tc": CLOCK, "black_tc": CLOCK,
             }));
             events.push(json!({
                 "event": "game_finished", "game": game, "result": result, "termination": "normal",
@@ -504,12 +518,25 @@ mod tests {
     }
 
     #[test]
+    fn clock_loss_must_match_the_losing_color() {
+        let mut events = transcript(false);
+        events[2]["termination"] = json!("time_forfeit");
+        events[2]["result"] = json!("0-1");
+        events[2]["reason"] = json!("White loses on time (2ms overrun)");
+        assert!(read(&events, false).is_ok());
+        events[2]["result"] = json!("1-0");
+        assert!(read(&events, false).is_err());
+    }
+
+    #[test]
     fn rejects_faults_and_missing_games() {
         for (index, key, replacement) in [
             (0, "engines", json!(["Other", "Champion"])),
             (3, "white", json!("Candidate")),
             (3, "start_fen", json!(OPENINGS[1])),
             (3, "round", json!(2)),
+            (3, "white_tc", json!("-")),
+            (3, "black_tc", json!("1+0.02")),
             (4, "game", json!(1)),
             (4, "termination", json!("time_forfeit")),
             (4, "termination", json!("illegal_move")),

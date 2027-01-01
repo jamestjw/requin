@@ -38,7 +38,7 @@ fn failed_match_never_promotes_or_imports_weights() {
     let output = start(&run, &fast).output().unwrap();
     assert!(!output.status.success());
     assert!(run.join("pending/candidate.nnue").is_file());
-    let zero = fs::read(run.join("zero.nnue")).unwrap();
+    let zero = fs::read(run.join("initial.nnue")).unwrap();
     assert!(zero[28..].iter().all(|&v| v == 0));
     assert_eq!(fs::read(run.join("champion.nnue")).unwrap(), zero);
     assert!(!run.join("attempt-00001").exists());
@@ -61,7 +61,7 @@ fn capped_matches_retain_the_champion_across_resume() {
     fs::create_dir(&root).unwrap();
     let run = root.join("first");
     ok(&mut start(&run, Path::new(&fast)));
-    let zero = fs::read(run.join("zero.nnue")).unwrap();
+    let zero = fs::read(run.join("initial.nnue")).unwrap();
     let first = run.join("attempt-00001");
     let candidate = fs::read(first.join("candidate.nnue")).unwrap();
     assert_ne!(candidate, zero);
@@ -79,7 +79,7 @@ fn capped_matches_retain_the_champion_across_resume() {
         .arg(&second)
         .arg(&comparison)
         .arg(&fast)
-        .args(["3", "2", "912350"]));
+        .args(["2", "912350"]));
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(comparison.join("comparison.json")).unwrap()).unwrap();
     assert_eq!(report["same_data"], false);
@@ -89,12 +89,7 @@ fn capped_matches_retain_the_champion_across_resume() {
         fs::read(first.join("openings.epd")).unwrap(),
         fs::read(second.join("openings.epd")).unwrap()
     );
-    let repeat = root.join("repeat");
-    ok(&mut start(&repeat, Path::new(&fast)));
-    assert_eq!(
-        fs::read(repeat.join("attempt-00001/candidate.nnue")).unwrap(),
-        candidate
-    );
+    assert_eq!(report["clock"], "1+0.01");
     fs::write(first.join("fresh.bin"), b"corrupt").unwrap();
     let bad = trainer()
         .arg("resume")

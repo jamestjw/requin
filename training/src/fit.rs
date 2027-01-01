@@ -35,6 +35,7 @@ pub fn train(
     epochs: usize,
     seed: u64,
     parent: Option<&[u8]>,
+    outcome_weight: f32,
     probes: &[String],
 ) -> Result<(Vec<u8>, Network)> {
     let data = dir.join("train.bin");
@@ -99,7 +100,11 @@ pub fn train(
             end_superbatch: epochs,
         },
         wdl_scheduler: wdl::ConstantWDL {
-            value: if parent.is_some() { 0.5 } else { 1.0 },
+            value: if parent.is_some() {
+                outcome_weight
+            } else {
+                1.0
+            },
         },
         lr_scheduler: lr::DropLR {
             start: if parent.is_some() { 0.0005 } else { 0.001 },

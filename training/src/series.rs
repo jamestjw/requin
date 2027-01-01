@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use blake2::{Blake2b, Digest, digest::consts::U32};
 use rand::{SeedableRng, rngs::StdRng};
-use requin::{nnue::Network, types::MAX_PLY};
+use requin::nnue::Network;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -18,13 +18,34 @@ use crate::{
 #[derive(Serialize, Deserialize)]
 pub struct Config {
     pub games: usize,
-    pub depth: i32,
+    #[serde(default)]
+    pub move_ms: i64,
+    #[serde(default)]
+    pub clock: String,
+    #[serde(default)]
+    pub from_gen8: bool,
     pub epochs: usize,
     pub pairs: usize,
     pub seed: u64,
 }
 
 impl Config {
+    pub fn attempt_offset(&self) -> usize {
+        if self.from_gen8 { 11 } else { 0 }
+    }
+
+    fn initial(&self, path: &Path) -> Result<String> {
+        let expected = if self.from_gen8 {
+            "ab0b1dc41c6d9774301d1df71241aa0cd0679a74a1897e63ec0b026a73dd4091".to_owned()
+        } else {
+            Network::decode(&zero())?.fingerprint().to_owned()
+        };
+        if digest(path)? != expected {
+            return Err("unexpected initial network".into());
+        }
+        Ok(expected)
+    }
+
     pub fn baseline_pairs(&self) -> usize {
         self.pairs.min(64)
     }
@@ -41,6 +62,12 @@ struct Run {
 #[derive(Serialize, Deserialize)]
 pub struct Attempt {
     pub id: usize,
+    #[serde(default)]
+    pub outcome_weight: f32,
+    #[serde(default)]
+    pub move_ms: i64,
+    #[serde(default)]
+    pub epochs: usize,
     pub actor: String,
     pub candidate: String,
     pub results: [usize; 4],
@@ -67,17 +94,22 @@ pub fn digest(path: &Path) -> Result<String> {
 }
 
 impl Series {
-    pub fn open(root: &str, fast: &str, config: Option<Config>) -> Result<Self> {
+    pub fn open(root: &str, fast: &str, config: Option<(Config, Option<&Path>)>) -> Result<Self> {
         let fast = fs::canonicalize(fast)?;
         let executable = digest(&std::env::current_exe()?)?;
         let fastchess = digest(&fast)?;
-        if let Some(cfg) = &config {
+        if let Some((cfg, source)) = &config {
             if cfg.games == 0
                 || cfg.epochs == 0
                 || cfg.pairs == 0
-                || !(1..=MAX_PLY as i32).contains(&cfg.depth)
+                || !(1..=60000).contains(&cfg.move_ms)
+                || cfg.epochs > usize::MAX - 2
+                || cfg.from_gen8 != source.is_some()
             {
                 return Err(crate::USAGE.into());
+            }
+            if let Some(path) = source {
+                cfg.initial(path)?;
             }
             fs::create_dir(root)?;
         }
@@ -88,10 +120,14 @@ impl Series {
             .open(root.join("lock"))?;
         lock.try_lock()?;
         let book = root.join("baseline.epd");
-        let base = root.join("zero.nnue");
+        let base = root.join("initial.nnue");
         let manifest = root.join("run.json");
-        let run = if let Some(config) = config {
-            fs::write(&base, zero())?;
+        let run = if let Some((config, source)) = config {
+            if let Some(path) = source {
+                fs::copy(path, &base)?;
+            } else {
+                fs::write(&base, zero())?;
+            }
             play::openings(
                 &book,
                 config.baseline_pairs(),
@@ -110,9 +146,9 @@ impl Series {
             if run.executable != executable
                 || run.fastchess != fastchess
                 || run.baseline != digest(&book)?
-                || fs::read(&base)? != zero()
+                || run.config.clock != crate::matches::CLOCK
             {
-                return Err("run binaries, zero network or baseline openings changed".into());
+                return Err("run binaries, clock or baseline openings changed".into());
             }
             run
         };
@@ -127,7 +163,7 @@ impl Series {
                 .collect(),
             _lock: lock,
         };
-        let initial = Network::decode(&zero())?.fingerprint().to_owned();
+        let initial = series.config.initial(&base)?;
         let mut actor = initial.clone();
         let attempts = fs::read_dir(&series.root)?
             .collect::<std::io::Result<Vec<_>>>()?
@@ -191,7 +227,7 @@ impl Series {
             .rev()
             .find(|a| a.gate.verdict == Verdict::Promote)
             .map_or_else(
-                || self.root.join("zero.nnue"),
+                || self.root.join("initial.nnue"),
                 |a| self.path(a.id).join("candidate.nnue"),
             )
     }
@@ -246,10 +282,10 @@ impl Series {
 
     fn publish(&self) -> Result<()> {
         let mut table = String::from(
-            "attempt\tgeneration\tdecision\tfresh\ttrained\twins\tdraws\tlosses\tscore_pct\tvs_zero_pct\tchampion\n",
+            "attempt\tgeneration\tdecision\tfresh\ttrained\twins\tdraws\tlosses\tscore_pct\tvs_initial_pct\tchampion\tmove_ms\tepochs\n",
         );
-        let mut generation = 0;
-        let mut hash = Network::decode(&zero())?.fingerprint().to_owned();
+        let mut generation = if self.config.from_gen8 { 8 } else { 0 };
+        let mut hash = self.config.initial(&self.root.join("initial.nnue"))?;
         for a in &self.history {
             if a.gate.verdict == Verdict::Promote {
                 generation += 1;
@@ -263,7 +299,7 @@ impl Series {
                 .unwrap_or_default();
             writeln!(
                 table,
-                "{}\t{generation}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{baseline}\t{hash}",
+                "{}\t{generation}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{baseline}\t{hash}\t{}\t{}",
                 a.id,
                 m.verdict,
                 a.fresh,
@@ -271,7 +307,9 @@ impl Series {
                 m.wins,
                 m.draws,
                 m.losses,
-                score(m)
+                score(m),
+                a.move_ms,
+                a.epochs
             )?;
         }
         fs::write(self.root.join("history.tmp"), table)?;
@@ -293,11 +331,10 @@ pub fn compare(
     attempts: [&str; 2],
     out: &Path,
     fast: &Path,
-    depth: i32,
     pairs: usize,
     seed: u64,
 ) -> Result<()> {
-    if pairs == 0 || !(1..=MAX_PLY as i32).contains(&depth) {
+    if pairs == 0 {
         return Err(crate::USAGE.into());
     }
     let [a, b] = attempts.map(Path::new);
@@ -338,9 +375,9 @@ pub fn compare(
             }
         }
     }
-    let report = crate::matches::run(out, fast, &networks[0], &networks[1], depth, pairs, None)?;
+    let report = crate::matches::run(out, fast, &networks[0], &networks[1], pairs, None)?;
     let summary = serde_json::json!({
-        "attempts": attempts, "depth": depth, "pairs": pairs, "seed": seed,
+        "attempts": attempts, "clock": crate::matches::CLOCK, "pairs": pairs, "seed": seed,
         "first_score_pct": score(&report), "match": report,
         "same_data": training[0] == training[1], "training": training,
         "networks": fingerprints, "fastchess": runner, "openings": digest(&book)?,
@@ -354,8 +391,8 @@ pub fn compare(
     Ok(())
 }
 
-pub fn verify(root: &str, fast: &str, depth: i32, pairs: usize, seed: u64) -> Result<()> {
-    if pairs == 0 || !(1..=MAX_PLY as i32).contains(&depth) {
+pub fn verify(root: &str, fast: &str, pairs: usize, seed: u64) -> Result<()> {
+    if pairs == 0 {
         return Err(crate::USAGE.into());
     }
     let root = fs::canonicalize(root)?;
@@ -363,7 +400,7 @@ pub fn verify(root: &str, fast: &str, depth: i32, pairs: usize, seed: u64) -> Re
     if digest(Path::new(fast))? != run.fastchess {
         return Err("fastchess changed".into());
     }
-    let out = root.join(format!("verify-{depth}-{pairs}-{seed}"));
+    let out = root.join(format!("verify-{}-{pairs}-{seed}", crate::matches::CLOCK));
     fs::create_dir_all(&out)?;
     let lock = File::options()
         .append(true)
@@ -374,12 +411,10 @@ pub fn verify(root: &str, fast: &str, depth: i32, pairs: usize, seed: u64) -> Re
     play::openings(&book, pairs, &mut StdRng::seed_from_u64(seed))?;
     let text = fs::read_to_string(&book)?;
     let held: HashSet<_> = text.lines().collect();
-    let mut parent = root.join("zero.nnue");
-    if fs::read(&parent)? != zero() {
-        return Err("zero network changed".into());
-    }
+    let mut parent = root.join("initial.nnue");
+    run.config.initial(&parent)?;
     let mut summary = String::from("generation\tattempt\twins\tdraws\tlosses\tscore_pct\n");
-    let mut generation = 0;
+    let mut generation = if run.config.from_gen8 { 8 } else { 0 };
     let mut books = vec![root.join("baseline.epd")];
     let mut promoted = vec![];
     for n in 1.. {
@@ -424,15 +459,8 @@ pub fn verify(root: &str, fast: &str, depth: i32, pairs: usize, seed: u64) -> Re
             fs::create_dir(&pending)?;
             fs::write(pending.join("executable"), &exe)?;
             fs::copy(&book, pending.join("openings.epd"))?;
-            let report = crate::matches::run(
-                &pending,
-                Path::new(fast),
-                &candidate,
-                &parent,
-                depth,
-                pairs,
-                None,
-            )?;
+            let report =
+                crate::matches::run(&pending, Path::new(fast), &candidate, &parent, pairs, None)?;
             fs::rename(pending, dest)?;
             report
         };

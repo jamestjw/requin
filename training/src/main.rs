@@ -6,6 +6,7 @@ mod series;
 use std::fs;
 use std::path::Path;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bullet_lib::game::formats::bulletformat::{BulletFormat, ChessBoard};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -32,27 +33,33 @@ fn zero() -> Vec<u8> {
 }
 
 const USAGE: &str = "Usage:
-  requin-training start RUN FASTCHESS ATTEMPTS GAMES DEPTH EPOCHS PAIRS SEED
+  requin-training start RUN FASTCHESS ATTEMPTS GAMES MOVE_MS EPOCHS PAIRS SEED
+  requin-training continue32 RUN FASTCHESS ATTEMPTS GAMES MOVE_MS EPOCHS PAIRS SEED GEN8
   requin-training resume RUN FASTCHESS TOTAL_ATTEMPTS
-  requin-training verify RUN FASTCHESS DEPTH PAIRS SEED
-  requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS DEPTH PAIRS SEED
+  requin-training until RUN FASTCHESS UNIX_SECONDS
+  requin-training verify RUN FASTCHESS PAIRS SEED
+  requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS PAIRS SEED
   requin-training engine NETWORK";
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut deadline = u64::MAX;
     let (mut series, limit) = match args.as_slice() {
-        [cmd, a, b, out, fast, depth, pairs, seed] if cmd == "compare" => {
+        [cmd, root, fast, end] if cmd == "until" => {
+            deadline = end.parse()?;
+            (Series::open(root, fast, None)?, usize::MAX)
+        }
+        [cmd, a, b, out, fast, pairs, seed] if cmd == "compare" => {
             return series::compare(
                 [a, b],
                 Path::new(out),
                 Path::new(fast),
-                depth.parse()?,
                 pairs.parse()?,
                 seed.parse()?,
             );
         }
-        [cmd, root, fast, depth, pairs, seed] if cmd == "verify" => {
-            return series::verify(root, fast, depth.parse()?, pairs.parse()?, seed.parse()?);
+        [cmd, root, fast, pairs, seed] if cmd == "verify" => {
+            return series::verify(root, fast, pairs.parse()?, seed.parse()?);
         }
         [cmd, path] if cmd == "engine" => {
             uci::run(uci::Startup {
@@ -62,23 +69,43 @@ fn main() -> Result<()> {
             });
             return Ok(());
         }
-        [cmd, root, fast, limit, games, depth, epochs, pairs, seed] if cmd == "start" => {
+        [
+            cmd,
+            root,
+            fast,
+            limit,
+            games,
+            ms,
+            epochs,
+            pairs,
+            seed,
+            extra @ ..,
+        ] if (cmd == "start" && extra.is_empty())
+            || (cmd == "continue32" && WIDTH == 32 && extra.len() == 1) =>
+        {
             let limit = limit.parse::<std::num::NonZeroUsize>()?.get();
             let config = Config {
                 games: games.parse()?,
-                depth: depth.parse()?,
+                move_ms: ms.parse()?,
+                clock: matches::CLOCK.to_owned(),
+                from_gen8: !extra.is_empty(),
                 epochs: epochs.parse()?,
                 pairs: pairs.parse()?,
                 seed: seed.parse()?,
             };
-            (Series::open(root, fast, Some(config))?, limit)
+            (
+                Series::open(root, fast, Some((config, extra.first().map(Path::new))))?,
+                limit,
+            )
         }
         [cmd, root, fast, limit] if cmd == "resume" => {
             (Series::open(root, fast, None)?, limit.parse()?)
         }
         _ => return Err(USAGE.into()),
     };
-    while series.history.len() < limit {
+    while series.history.len() < limit
+        && SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() < deadline
+    {
         let dir = series.begin()?;
         let attempt = run(&series, &dir)?;
         series.commit(&dir, attempt)?;
@@ -95,7 +122,21 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     let net = Network::decode(&bytes)?;
     let mut rng = StdRng::seed_from_u64(cfg.seed.wrapping_add(n as u64));
     let probes = series.book(dir, &mut StdRng::seed_from_u64(rng.random()))?;
-    let (data, results) = generate(&net, cfg, &mut rng);
+    let misses = series
+        .history
+        .iter()
+        .rev()
+        .take_while(|a| a.gate.verdict != matches::Verdict::Promote)
+        .count();
+    let phase = if cfg.from_gen8 { misses % 4 } else { 0 };
+    let move_ms = cfg.move_ms * [1, 2, 2, 3][phase];
+    let epochs = cfg.epochs + [0, 0, 2, 0][phase];
+    let outcome_weight = [0.5, 0.35, 0.65, 0.25][phase];
+    println!(
+        "Attempt {n}: {move_ms} ms/move, {epochs} epochs, clock {}",
+        cfg.clock
+    );
+    let (data, results) = generate(&net, cfg, move_ms, &mut rng);
     if data.is_empty() {
         return Err("no quiet positions from completed games".into());
     }
@@ -119,8 +160,16 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     println!(
         "Attempt {n}: {results:?} (white, draw, black, capped), {fresh} new samples, {positions} total"
     );
-    let parent = (series.generation() > 0).then_some(bytes.as_slice());
-    let (weights, student) = fit::train(dir, positions, cfg.epochs, rng.random(), parent, &probes)?;
+    let parent = (cfg.from_gen8 || series.generation() > 0).then_some(bytes.as_slice());
+    let (weights, student) = fit::train(
+        dir,
+        positions,
+        epochs,
+        rng.random(),
+        parent,
+        outcome_weight,
+        &probes,
+    )?;
     let candidate = dir.join("candidate.nnue");
     fs::write(&candidate, weights)?;
     let gate = matches::run(
@@ -128,9 +177,8 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         &series.fast,
         &candidate,
         &actor,
-        cfg.depth,
         cfg.pairs,
-        Some(n),
+        Some(n + cfg.attempt_offset()),
     )?;
     println!("Attempt {n}: {gate:?}");
     let baseline = if gate.verdict == matches::Verdict::Promote {
@@ -141,8 +189,7 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
             &check,
             &series.fast,
             &candidate,
-            &series.root.join("zero.nnue"),
-            cfg.depth,
+            &series.root.join("initial.nnue"),
             cfg.baseline_pairs(),
             None,
         )?)
@@ -151,6 +198,13 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     };
     Ok(Attempt {
         id: n,
+        move_ms,
+        epochs,
+        outcome_weight: if parent.is_some() {
+            outcome_weight
+        } else {
+            1.0
+        },
         actor: net.fingerprint().into(),
         candidate: student.fingerprint().into(),
         results,
@@ -162,7 +216,12 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     })
 }
 
-fn generate(net: &Network, cfg: &Config, rng: &mut StdRng) -> (Vec<ChessBoard>, [usize; 4]) {
+fn generate(
+    net: &Network,
+    cfg: &Config,
+    move_ms: i64,
+    rng: &mut StdRng,
+) -> (Vec<ChessBoard>, [usize; 4]) {
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(3)
@@ -177,7 +236,7 @@ fn generate(net: &Network, cfg: &Config, rng: &mut StdRng) -> (Vec<ChessBoard>, 
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|&seed| play::game(net, cfg.depth, &mut StdRng::seed_from_u64(seed)))
+                        .map(|&seed| play::game(net, move_ms, &mut StdRng::seed_from_u64(seed)))
                         .collect::<Vec<_>>()
                 })
             })

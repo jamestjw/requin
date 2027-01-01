@@ -14,8 +14,9 @@ use requin::{
     position::{Line, Position},
     search::{Engine, Limits, Signals},
     syzygy::Tablebase,
+    time::Budget,
     tt::TranspositionTable,
-    types::{Colour, MATE_IN_MAX_PLY, Move, PieceType},
+    types::{Colour, MATE_IN_MAX_PLY, MAX_PLY, Move, PieceType},
 };
 use shakmaty::{
     Chess, EnPassantMode, Position as _,
@@ -164,7 +165,7 @@ impl Sample {
     }
 }
 
-pub fn game(network: &Network, depth: i32, rng: &mut StdRng) -> Game {
+pub fn game(network: &Network, move_ms: i64, rng: &mut StdRng) -> Game {
     let (mut pos, mut line) = Opening::sample(Split::Train, rng).root;
     let signals = Signals::default();
     let engine = Engine {
@@ -204,8 +205,12 @@ pub fn game(network: &Network, depth: i32, rng: &mut StdRng) -> Game {
             signals.cancel.store(false, Relaxed);
             let mut score = None;
             let root = (pos, line);
+            let limits = Limits {
+                depth: MAX_PLY as i32,
+                budget: Some(Budget::from_millis(move_ms, move_ms)),
+            };
             let best = engine
-                .best_move(&root, Limits::depth(depth), &mut history, &mut |info| {
+                .best_move(&root, limits, &mut history, &mut |info| {
                     score = Some(info.score);
                 })
                 .expect("the root has a legal move");
