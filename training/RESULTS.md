@@ -62,8 +62,8 @@ points here, so compare generations through the same opponent.
 
 At 1+0.01 with the same search, generation 28 scored 84/49/379 (21.2%) against
 `origin/main`'s bundled network over 512 games: −228 Elo (−259 to −200).
-`origin/main` also has the correction history search change from #35, which this
-branch lacks. That network was only an opponent here, never a source of data.
+`origin/main` also had the correction history search change from #35, which this
+branch then lacked. That network was only an opponent here, never a source of data.
 
 After the rebase onto #35, `main`'s engine played the same engine loading
 generation 28. Both used release builds, one thread, 4 MB of hash, and 2+0.02.
