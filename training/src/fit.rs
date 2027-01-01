@@ -35,14 +35,17 @@ pub fn default_rate(warm: bool) -> f32 {
 
 /// Matches the engine's choice of output weights for an `OXNNUE03` network.
 #[derive(Clone, Copy, Default)]
-struct PieceBuckets;
+pub struct PieceBuckets;
+
+pub fn piece_bucket(pieces: usize) -> usize {
+    pieces.saturating_sub(6) * BUCKETS / 27
+}
 
 impl OutputBuckets<ChessBoard> for PieceBuckets {
     const BUCKETS: usize = BUCKETS;
 
     fn bucket(&self, board: &ChessBoard) -> u8 {
-        let pieces = board.occ().count_ones() as usize;
-        (pieces.saturating_sub(6) * BUCKETS / 27) as u8
+        piece_bucket(board.occ().count_ones() as usize) as u8
     }
 }
 

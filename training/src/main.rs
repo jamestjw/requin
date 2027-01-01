@@ -16,7 +16,13 @@ use requin::{nnue::Network, uci};
 use series::{Attempt, Config, Series};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const WIDTH: usize = if cfg!(feature = "small") { 32 } else { 128 };
+const WIDTH: usize = if cfg!(feature = "small") {
+    32
+} else if cfg!(feature = "medium") {
+    64
+} else {
+    128
+};
 const QA: i16 = 512;
 const QB: i32 = 4096;
 const SCALE: i32 = 200;
@@ -48,6 +54,7 @@ const USAGE: &str = "Usage:
   requin-training rate NETWORK OUT FASTCHESS REFERENCE_DIR PAIRS CONCURRENCY SEED NAME [NAME...]
   requin-training lab generate NETWORK OUT_DIR SHARDS GAMES MOVE_MS WORKERS SEED [VARIETY.json]
   requin-training lab fit PARENT|new OUT EPOCHS RATE OUTCOME_WEIGHT EXTREME_KEEP SEED DATA.bin [DATA.bin...]
+  requin-training lab coverage DATA.bin [DATA.bin...]
   requin-training lab loss DATA.bin NETWORK [NETWORK...]
   requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED CONCURRENCY
   requin-training lab gate CANDIDATE CHAMPION OUT FASTCHESS PAIRS SEED CONCURRENCY

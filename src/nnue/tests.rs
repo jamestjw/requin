@@ -220,7 +220,7 @@ fn assert_same_as_fresh(accumulators: &mut Accumulators, ply: usize, pos: &Posit
 
 #[test]
 fn lazy_sums_match_a_fresh_start_across_skipped_plies_and_siblings() {
-    for width in [32, 128] {
+    for width in [32, 64, 128, 256, 512] {
         check_lazy_sums(sample(width));
     }
 }

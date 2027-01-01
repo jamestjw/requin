@@ -1,8 +1,17 @@
 //! Recipe experiments that run beside a series and never promote a network.
 
-use std::{fs, mem::offset_of, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    mem::offset_of,
+    path::Path,
+};
 
-use bullet_lib::game::formats::bulletformat::{BulletFormat, ChessBoard, DataLoader};
+use bullet_lib::game::{
+    formats::bulletformat::{BulletFormat, ChessBoard, DataLoader},
+    outputs::OutputBuckets,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use requin::{
     nnue::{Accumulators, Network},
@@ -11,7 +20,13 @@ use requin::{
 };
 use serde_json::json;
 
-use crate::{Result, SCALE, fit, matches, play, ratings::Margin, series};
+use crate::{
+    BUCKETS, Result, SCALE,
+    fit::{self, PieceBuckets, piece_bucket},
+    matches, play,
+    ratings::Margin,
+    series,
+};
 
 const RECORD: usize = size_of::<ChessBoard>();
 
@@ -60,6 +75,7 @@ pub fn run(args: &[String]) -> Result<()> {
             seed.parse()?,
             data,
         ),
+        [cmd, data @ ..] if cmd == "coverage" && !data.is_empty() => coverage(data),
         [cmd, data, nets @ ..] if cmd == "loss" && !nets.is_empty() => loss(Path::new(data), nets),
         [cmd, a, b, out, fast, pairs, seed, concurrency] if cmd == "match" || cmd == "gate" => {
             duel(
@@ -249,36 +265,111 @@ fn position(board: ChessBoard) -> Result<Position> {
     Ok(Position::from_fen(&format!("{} w - - 0 1", ranks.join("/")))?.0)
 }
 
-fn loss(data: &Path, nets: &[String]) -> Result<()> {
-    let count = records(data)?.len();
+fn boards(path: &Path) -> Result<Vec<ChessBoard>> {
+    let count = records(path)?.len();
     if count == 0 {
-        return Err("no validation positions".into());
+        return Err(format!("{} has no positions", path.display()).into());
     }
-    let mut boards: Vec<ChessBoard> = Vec::with_capacity(count);
-    DataLoader::new(data, 1)?.map_positions(|board| boards.push(*board));
+    let mut boards = Vec::with_capacity(count);
+    DataLoader::new(path, 1)?.map_positions(|board| boards.push(*board));
+    Ok(boards)
+}
+
+#[derive(Default)]
+struct Coverage {
+    positions: usize,
+    placements: HashSet<u64>,
+    kings: HashSet<(u8, u8)>,
+    results: [usize; 3],
+    extreme: usize,
+}
+
+/// Shows whether each output bucket has enough varied positions behind it.
+fn coverage(data: &[String]) -> Result<()> {
+    let mut buckets: [Coverage; BUCKETS] = Default::default();
+    for path in data {
+        for board in boards(Path::new(path))? {
+            let bucket = &mut buckets[usize::from(PieceBuckets.bucket(&board))];
+            let mut hash = DefaultHasher::new();
+            for piece in board {
+                piece.hash(&mut hash);
+            }
+            bucket.positions += 1;
+            bucket.placements.insert(hash.finish());
+            bucket.kings.insert((board.our_ksq(), board.opp_ksq()));
+            bucket.results[usize::from(board.result)] += 1;
+            bucket.extreme += usize::from(board.score.unsigned_abs() >= 1000);
+        }
+    }
+    let total: usize = buckets.iter().map(|bucket| bucket.positions).sum();
+    println!(
+        "bucket\tpieces\tpositions\tshare_pct\tdistinct_pct\tking_pairs\tloss_pct\tdraw_pct\twin_pct\textreme_pct"
+    );
+    for (i, bucket) in buckets.iter().enumerate() {
+        let pieces: Vec<usize> = (2..=32).filter(|&n| piece_bucket(n) == i).collect();
+        let share = |n: usize| 100.0 * n as f64 / bucket.positions.max(1) as f64;
+        let [loss, draw, win] = bucket.results.map(share);
+        println!(
+            "{i}\t{}-{}\t{}\t{:.1}\t{:.1}\t{}\t{loss:.1}\t{draw:.1}\t{win:.1}\t{:.1}",
+            pieces[0],
+            pieces[pieces.len() - 1],
+            bucket.positions,
+            100.0 * bucket.positions as f64 / total as f64,
+            share(bucket.placements.len()),
+            bucket.kings.len(),
+            share(bucket.extreme),
+        );
+    }
+    Ok(())
+}
+
+/// Squared errors against the outcome, the search score and their average.
+#[derive(Clone, Copy, Default)]
+struct Errors {
+    count: usize,
+    sums: [f64; 3],
+}
+
+impl Errors {
+    fn mean(&self) -> [f64; 3] {
+        self.sums.map(|sum| sum / self.count.max(1) as f64)
+    }
+}
+
+fn loss(data: &Path, nets: &[String]) -> Result<()> {
+    let boards = boards(data)?;
     let positions = boards
         .iter()
         .map(|&board| position(board))
         .collect::<Result<Vec<_>>>()?;
     let sigmoid = |cp: f32| 1.0 / (1.0 + (-cp / SCALE as f32).exp());
-    println!("network\tpositions\toutcome_mse\tscore_mse\tblend_mse");
+    println!("network\tpositions\toutcome_mse\tscore_mse\tblend_mse\tblend_mse_by_bucket");
     for path in nets {
         let net = Network::decode(&fs::read(path)?)?;
-        let mut sums = [0.0f64; 3];
+        let mut errors = [Errors::default(); BUCKETS + 1];
         for (board, pos) in boards.iter().zip(&positions) {
             let raw = Accumulators::new(&net, pos).evaluate(0, pos);
             let guess = sigmoid(raw as f32 * 100.0 / PieceType::Pawn.value() as f32);
             let outcome = f32::from(board.result) / 2.0;
             let score = sigmoid(f32::from(board.score));
-            for (sum, target) in sums
-                .iter_mut()
-                .zip([outcome, score, (outcome + score) / 2.0])
-            {
-                *sum += f64::from((guess - target).powi(2));
+            let targets = [outcome, score, (outcome + score) / 2.0];
+            for i in [usize::from(PieceBuckets.bucket(board)), BUCKETS] {
+                errors[i].count += 1;
+                for (sum, target) in errors[i].sums.iter_mut().zip(targets) {
+                    *sum += f64::from((guess - target).powi(2));
+                }
             }
         }
-        let [outcome, score, blend] = sums.map(|sum| sum / count as f64);
-        println!("{path}\t{count}\t{outcome:.6}\t{score:.6}\t{blend:.6}");
+        let [outcome, score, blend] = errors[BUCKETS].mean();
+        let split: Vec<_> = errors[..BUCKETS]
+            .iter()
+            .map(|bucket| format!("{:.5}", bucket.mean()[2]))
+            .collect();
+        println!(
+            "{path}\t{}\t{outcome:.6}\t{score:.6}\t{blend:.6}\t{}",
+            boards.len(),
+            split.join(" ")
+        );
     }
     Ok(())
 }

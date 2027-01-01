@@ -131,6 +131,14 @@ side (excluding zero scores). `brierK` is the mean squared error between
 These are descriptive, position-weighted measures. Positions from one game
 share its outcome, and the data is not a separate validation set.
 
+## Network shape
+
+Every network has 768 inputs, one hidden layer shared by both perspectives, and
+one linear output layer. Build with `--features small` for 32 hidden units,
+`--features medium` for 64, or neither for 128. Give each width its own
+`--target-dir`. Training writes eight sets of output weights, chosen by piece
+count. A parent with one set starts all eight from that set.
+
 ## Run a large-batch series
 
 A JSON recipe fixes the settings for every attempt and names the starting
@@ -183,8 +191,9 @@ The `lab` commands run beside a series and never change it.
 `fit` takes epochs, learning rate, outcome weight, extreme-score share and seed.
 Use `new` as the parent for fresh weights. `loss` reports squared error against
 the game result, the search score and their average. Use it to discard weak
-recipes, then decide with `match`, which reports Elo and a 95% interval over
-opening pairs. Use at least 512 pairs to choose between recipes. `gate` takes
+recipes. Its last column splits the average by output bucket. Then decide with `match`, which reports Elo and a 95% interval over
+opening pairs. `coverage` lists positions, distinct boards, king placements and
+results for each output bucket, so check it before adding buckets. Use at least 512 pairs to choose between recipes. `gate` takes
 the same arguments and runs the first-attempt SPRT.
 
 ## Estimate strength against other engines
