@@ -22,7 +22,7 @@ use requin::{
     types::PieceType,
 };
 
-use crate::{BUCKETS, HEADER, QA, QB, Result, SCALE, WIDTH, encode};
+use crate::{BUCKETS, HEADER, QA, QB, Result, SCALE, WIDTH, encode, play::RANDOM_MOVES_LEFT};
 
 const INPUT_WEIGHTS: &str = "l0w";
 const INPUT_BIAS: &str = "l0b";
@@ -51,17 +51,37 @@ impl OutputBuckets<ChessBoard> for PieceBuckets {
 
 type Trainer = ValueTrainer<optimiser::AdamWOptimiser, Chess768, PieceBuckets>;
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub epochs: usize,
+    pub rate: f32,
+    pub outcome_weight: f32,
+    /// Use the search score alone where a random move was still to come.
+    pub clean_outcomes: bool,
+}
+
+fn blend_clean(board: &ChessBoard, weight: f32) -> f32 {
+    if board.extra[RANDOM_MOVES_LEFT] == 0 {
+        weight
+    } else {
+        0.0
+    }
+}
+
 pub fn train(
     dir: &Path,
     positions: usize,
-    epochs: usize,
+    settings: Settings,
     seed: u64,
     parent: Option<&[u8]>,
-    outcome_weight: f32,
-    learning_rate: f32,
     probes: &[String],
 ) -> Result<(Vec<u8>, Network)> {
+    let Settings {
+        epochs,
+        rate,
+        outcome_weight,
+        clean_outcomes,
+    } = settings;
     let data = dir.join("train.bin");
     let checkpoints = dir.join("checkpoints");
     fs::create_dir_all(&checkpoints)?;
@@ -87,6 +107,11 @@ pub fn train(
         .output_buckets(PieceBuckets)
         .optimiser(optimiser::AdamW)
         .use_threads(1)
+        .wdl_adjust_function(if clean_outcomes {
+            blend_clean
+        } else {
+            |_, weight| weight
+        })
         .save_format(&format)
         .loss_fn(|output, target| output.sigmoid().squared_error(target))
         .build(|builder, stm, ntm, buckets| {
@@ -135,7 +160,7 @@ pub fn train(
             value: outcome_weight,
         },
         lr_scheduler: lr::DropLR {
-            start: learning_rate,
+            start: rate,
             gamma: 0.2,
             drop: epochs.div_ceil(2),
         },

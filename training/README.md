@@ -156,6 +156,7 @@ nohup training/overnight.sh target/bulk "$end_unix_seconds" \
 |`games`, `move_ms`|Self-play games per attempt and wall-clock time per move|
 |`epochs`, `rate`|Passes over the data and the starting learning rate|
 |`outcome_weight`|Share of the target from the game result. The rest is the search score|
+|`clean_outcomes`|Use the result only after a game's last random move. Earlier positions learn from the search score alone|
 |`extreme_keep`|Share kept of positions scored at least 1,000 cp from equal|
 |`replay`|Earlier attempts whose fresh data is added, from any champion|
 |`workers`, `concurrency`|Parallel self-play games and parallel match games|
@@ -189,7 +190,8 @@ The `lab` commands run beside a series and never change it.
 
 `generate` writes shards of complete games, so a whole shard can be held out.
 `fit` takes epochs, learning rate, outcome weight, extreme-score share and seed.
-Use `new` as the parent for fresh weights. `loss` reports squared error against
+Use `new` as the parent for fresh weights, and `0.05c` instead of `0.05` for
+clean outcomes. `loss` reports squared error against
 the game result, the search score and their average. Use it to discard weak
 recipes. Its last column splits the average by output bucket. Then decide with `match`, which reports Elo and a 95% interval over
 opening pairs. `coverage` lists positions, distinct boards, king placements and

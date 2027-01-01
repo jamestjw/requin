@@ -24,6 +24,9 @@ pub struct Recipe {
     pub concurrency: usize,
     pub rate: f32,
     pub outcome_weight: f32,
+    /// Use the result only for positions after a game's last random move.
+    #[serde(default)]
+    pub clean_outcomes: bool,
     pub extreme_keep: f64,
     /// Earlier shards mixed into each attempt, including those from replaced champions.
     pub replay: usize,

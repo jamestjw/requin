@@ -53,7 +53,7 @@ const USAGE: &str = "Usage:
   requin-training compare ATTEMPT_A ATTEMPT_B OUT FASTCHESS PAIRS SEED
   requin-training rate NETWORK OUT FASTCHESS REFERENCE_DIR PAIRS CONCURRENCY SEED NAME [NAME...]
   requin-training lab generate NETWORK OUT_DIR SHARDS GAMES MOVE_MS WORKERS SEED [VARIETY.json]
-  requin-training lab fit PARENT|new OUT EPOCHS RATE OUTCOME_WEIGHT EXTREME_KEEP SEED DATA.bin [DATA.bin...]
+  requin-training lab fit PARENT|new OUT EPOCHS RATE OUTCOME_WEIGHT[c] EXTREME_KEEP SEED DATA.bin [DATA.bin...]
   requin-training lab coverage DATA.bin [DATA.bin...]
   requin-training lab loss DATA.bin NETWORK [NETWORK...]
   requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED CONCURRENCY
@@ -191,8 +191,9 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
         outcome_weight = 1.0;
     }
     let mut variety = play::Variety::default();
+    let mut clean_outcomes = false;
     if let Some(recipe) = &cfg.recipe {
-        variety = recipe.variety;
+        (variety, clean_outcomes) = (recipe.variety, recipe.clean_outcomes);
         (move_ms, epochs, workers) = (cfg.move_ms, cfg.epochs, recipe.workers);
         (outcome_weight, rate) = (recipe.outcome_weight, recipe.rate);
     }
@@ -231,11 +232,14 @@ fn run(series: &Series, dir: &Path) -> Result<Attempt> {
     let (weights, student) = fit::train(
         dir,
         positions,
-        epochs,
+        fit::Settings {
+            epochs,
+            rate,
+            outcome_weight,
+            clean_outcomes,
+        },
         rng.random(),
         parent,
-        outcome_weight,
-        rate,
         &probes,
     )?;
     let candidate = dir.join("candidate.nnue");

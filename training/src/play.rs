@@ -29,6 +29,9 @@ use shakmaty::{
 const OPENING_PLIES: usize = 8;
 const EXPLORATION_PLIES: usize = 60;
 const MAX_GAME_PLIES: usize = 320;
+/// Bytes of a saved position that Bullet leaves free.
+pub const RANDOM_MOVES_LEFT: usize = 0;
+pub const SHUFFLED_START: usize = 1;
 const PIECES_PER_SIDE: usize = 8;
 
 /// How training games start and stop. The default reproduces the original protocol.
@@ -128,6 +131,7 @@ impl Split {
 
 struct Opening {
     plies: usize,
+    is_shuffled: bool,
     root: (Position, Line),
     before: Chess,
     end: Chess,
@@ -178,6 +182,7 @@ impl Opening {
         }
         Some(Self {
             plies,
+            is_shuffled: start.is_some(),
             root: (pos, line),
             before,
             end,
@@ -263,7 +268,9 @@ pub fn game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng
 /// Returns nothing when the opening is too lopsided to play.
 fn try_game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng) -> Option<Game> {
     let opening = variety.opening(rng);
-    let plies = opening.plies;
+    let Opening {
+        plies, is_shuffled, ..
+    } = opening;
     let (mut pos, mut line) = opening.root;
     let decided_cp = variety
         .decided_cp
@@ -280,6 +287,7 @@ fn try_game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng
     };
     let mut history = [History::default()];
     let mut samples = Vec::new();
+    let mut random_moves = 0u8;
     let outcome = 'play: {
         for ply in plies..=MAX_GAME_PLIES {
             if !movegen::has_legal_move(&pos) {
@@ -298,6 +306,7 @@ fn try_game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng
                 break;
             }
             if ply < EXPLORATION_PLIES && rng.random_ratio(1, 12) {
+                random_moves += 1;
                 pos = pos.play(
                     random_move(&pos, rng).expect("the position has a legal move"),
                     &mut line,
@@ -325,7 +334,7 @@ fn try_game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng
                 return None;
             }
             if !pos.in_check() && pos.is_quiet(best) && score.abs() <= MATE_IN_MAX_PLY {
-                samples.push(Sample::new(&pos, score));
+                samples.push((Sample::new(&pos, score), random_moves));
             }
             let white_cp = if pos.side_to_move() == Colour::White {
                 cp
@@ -345,7 +354,12 @@ fn try_game(network: &Network, move_ms: i64, variety: &Variety, rng: &mut StdRng
     let positions = match outcome {
         Some(result) => samples
             .into_iter()
-            .map(|sample| sample.label(result))
+            .map(|(sample, before)| {
+                let mut board = sample.label(result);
+                board.extra[RANDOM_MOVES_LEFT] = random_moves - before;
+                board.extra[SHUFFLED_START] = is_shuffled.into();
+                board
+            })
             .collect(),
         None => Vec::new(),
     };
@@ -464,6 +478,31 @@ mod tests {
             assert!(rank.find('r').unwrap() < king && king < rank.rfind('r').unwrap());
             assert_eq!((rank.find('b').unwrap() + rank.rfind('b').unwrap()) % 2, 1);
         }
+    }
+
+    #[test]
+    fn samples_count_the_random_moves_still_to_come() {
+        let net = Network::decode(&crate::zero()).unwrap();
+        let variety = Variety {
+            shuffled: 1.0,
+            ..Variety::default()
+        };
+        let game = (0..50)
+            .map(|seed| game(&net, 1, &variety, &mut StdRng::seed_from_u64(seed)))
+            .find(|game| {
+                game.positions
+                    .first()
+                    .is_some_and(|b| b.extra[RANDOM_MOVES_LEFT] > 1)
+            })
+            .unwrap();
+        let left: Vec<u8> = game
+            .positions
+            .iter()
+            .map(|board| board.extra[RANDOM_MOVES_LEFT])
+            .collect();
+        assert!(left.is_sorted_by(|a, b| a >= b));
+        assert_eq!(left.last(), Some(&0));
+        assert!(game.positions.iter().all(|b| b.extra[SHUFFLED_START] == 1));
     }
 
     #[test]

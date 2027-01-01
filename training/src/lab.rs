@@ -68,9 +68,12 @@ pub fn run(args: &[String]) -> Result<()> {
         ] if cmd == "fit" && !data.is_empty() => fit(
             Path::new(parent),
             Path::new(out),
-            epochs.parse()?,
-            rate.parse()?,
-            outcome.parse()?,
+            fit::Settings {
+                epochs: epochs.parse()?,
+                rate: rate.parse()?,
+                outcome_weight: outcome.trim_end_matches('c').parse()?,
+                clean_outcomes: outcome.ends_with('c'),
+            },
             keep.parse()?,
             seed.parse()?,
             data,
@@ -175,16 +178,14 @@ pub fn thin(bytes: &[u8], keep: f64, rng: &mut StdRng) -> Result<Vec<u8>> {
 fn fit(
     parent: &Path,
     out: &Path,
-    epochs: usize,
-    rate: f32,
-    outcome_weight: f32,
+    settings: fit::Settings,
     keep: f64,
     seed: u64,
     data: &[String],
 ) -> Result<()> {
-    if epochs == 0
-        || rate <= 0.0
-        || !(0.0..=1.0).contains(&outcome_weight)
+    if settings.epochs == 0
+        || settings.rate <= 0.0
+        || !(0.0..=1.0).contains(&settings.outcome_weight)
         || !(0.0..=1.0).contains(&keep)
     {
         return Err(crate::USAGE.into());
@@ -212,17 +213,16 @@ fn fit(
     let (weights, net) = fit::train(
         out,
         rows.len(),
-        epochs,
+        settings,
         rng.random(),
         parent.as_deref(),
-        outcome_weight,
-        rate,
         &probes,
     )?;
     fs::write(out.join("candidate.nnue"), weights)?;
     let recipe = json!({
-        "parent": actor, "width": crate::WIDTH, "candidate": net.fingerprint(), "epochs": epochs, "rate": rate,
-        "outcome_weight": outcome_weight, "extreme_keep": keep, "seed": seed,
+        "parent": actor, "width": crate::WIDTH, "candidate": net.fingerprint(), "epochs": settings.epochs, "rate": settings.rate,
+        "outcome_weight": settings.outcome_weight,
+        "clean_outcomes": settings.clean_outcomes, "extreme_keep": keep, "seed": seed,
         "data": data, "before": before, "after": rows.len(),
     });
     fs::write(out.join("recipe.json"), serde_json::to_vec_pretty(&recipe)?)?;
