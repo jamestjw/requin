@@ -20,6 +20,8 @@ const WIDTH: usize = if cfg!(feature = "small") {
     32
 } else if cfg!(feature = "medium") {
     64
+} else if cfg!(feature = "large") {
+    256
 } else {
     128
 };
@@ -55,6 +57,7 @@ const USAGE: &str = "Usage:
   requin-training lab generate NETWORK OUT_DIR SHARDS GAMES MOVE_MS WORKERS SEED [VARIETY.json]
   requin-training lab fit PARENT|new OUT EPOCHS RATE OUTCOME_WEIGHT[c] EXTREME_KEEP SEED DATA.bin [DATA.bin...]
   requin-training lab scale NETWORK FACTOR OUT.nnue
+  requin-training lab widen NETWORK SEED OUT.nnue
   requin-training lab coverage DATA.bin [DATA.bin...]
   requin-training lab loss DATA.bin NETWORK [NETWORK...]
   requin-training lab match NETWORK_A NETWORK_B OUT FASTCHESS PAIRS SEED CONCURRENCY

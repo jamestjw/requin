@@ -29,6 +29,9 @@ const INPUT_BIAS: &str = "l0b";
 const OUTPUT_WEIGHTS: &str = "l1w";
 const OUTPUT_BIAS: &str = "l1b";
 
+const INPUT_RADIUS: f32 = 0.08;
+const INPUT_BIAS_START: f32 = 0.1;
+
 pub fn default_rate(warm: bool) -> f32 {
     if warm { 0.0005 } else { 0.001 }
 }
@@ -252,12 +255,50 @@ pub fn scale_output(bytes: &[u8], factor: f64) -> Result<Vec<u8>> {
     Ok(scaled)
 }
 
+/// Adds hidden units until a narrower network has this build's width. The new units start
+/// with random input weights and no say in the output, so every evaluation stays the same.
+pub fn widen(bytes: &[u8], seed: u64) -> Result<Vec<u8>> {
+    Network::decode(bytes)?;
+    let field = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let old = field(12) as usize;
+    if old >= WIDTH || field(16) != i32::from(QA) {
+        return Err("expected a narrower network from this trainer".into());
+    }
+    let mut rng = StdRng::seed_from_u64(seed);
+    let radius = (INPUT_RADIUS * f32::from(QA)) as i16;
+    let (inputs, rest) = bytes[HEADER..].split_at(2 * 768 * old);
+    let (bias, outputs) = rest.split_at(2 * old);
+    let buckets = outputs.len() / (4 * old + 4);
+    let (outputs, output_bias) = outputs.split_at(4 * old * buckets);
+
+    let mut body = Vec::new();
+    for row in inputs.chunks_exact(2 * old) {
+        body.extend(row);
+        for _ in old..WIDTH {
+            body.extend(rng.random_range(-radius..=radius).to_le_bytes());
+        }
+    }
+    body.extend(bias);
+    for _ in old..WIDTH {
+        body.extend(((INPUT_BIAS_START * f32::from(QA)) as i16).to_le_bytes());
+    }
+    for side in outputs.chunks_exact(2 * old) {
+        body.extend(side);
+        body.resize(body.len() + 2 * (WIDTH - old), 0);
+    }
+    body.extend(output_bias);
+    let version = bytes[..8].try_into().unwrap();
+    let wide = encode(version, &body);
+    Network::decode(&wide)?;
+    Ok(wide)
+}
+
 fn initialise(trainer: &mut Trainer, seed: u64, parent: Option<&[u8]>) -> Result<()> {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut saved = parent.map(load).transpose()?.map(IntoIterator::into_iter);
     for (id, centre, radius) in [
-        (INPUT_WEIGHTS, 0.0, 0.08),
-        (INPUT_BIAS, 0.1, 0.0),
+        (INPUT_WEIGHTS, 0.0, INPUT_RADIUS),
+        (INPUT_BIAS, INPUT_BIAS_START, 0.0),
         (OUTPUT_WEIGHTS, 0.0, 0.1),
         (OUTPUT_BIAS, 0.0, 0.0),
     ] {
@@ -336,6 +377,37 @@ mod tests {
         let ratio = score(&scale_output(&bytes, 1.5).unwrap()) / score(&bytes);
         assert!((ratio - 1.5).abs() < 0.02);
         assert_eq!(scale_output(&bytes, 1.0).unwrap(), bytes);
+    }
+
+    #[test]
+    fn widening_keeps_every_evaluation() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let old = WIDTH / 2;
+        let mut body = Vec::new();
+        for _ in 0..old * (768 + 1 + 2 * BUCKETS) {
+            body.extend(rng.random_range(-200i16..=200).to_le_bytes());
+        }
+        for _ in 0..BUCKETS {
+            body.extend(rng.random_range(-100_000i32..=100_000).to_le_bytes());
+        }
+        let mut narrow = encode(b"OXNNUE03", &body);
+        narrow[12..16].copy_from_slice(&(old as i32).to_le_bytes());
+        let Ok(before) = Network::decode(&narrow) else {
+            assert_eq!(old, 16, "the engine reads every width from 32");
+            return;
+        };
+        let wide = widen(&narrow, 1).unwrap();
+        let after = Network::decode(&wide).unwrap();
+        for fen in [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k3/pp6/8/3N4/8/8/PPP5/4K2R b - - 0 1",
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+        ] {
+            let (pos, _) = Position::from_fen(fen).unwrap();
+            let score = |net: &Network| Accumulators::new(net, &pos).evaluate(0, &pos);
+            assert_eq!(score(&before), score(&after), "{fen}");
+        }
+        assert!(widen(&wide, 1).is_err());
     }
 
     #[test]

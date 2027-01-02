@@ -83,6 +83,11 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{}", Network::decode(&scaled)?.fingerprint());
             Ok(fs::write(out, scaled)?)
         }
+        [cmd, net, seed, out] if cmd == "widen" => {
+            let wide = fit::widen(&fs::read(net)?, seed.parse()?)?;
+            println!("{}", Network::decode(&wide)?.fingerprint());
+            Ok(fs::write(out, wide)?)
+        }
         [cmd, data @ ..] if cmd == "coverage" && !data.is_empty() => coverage(data),
         [cmd, data, nets @ ..] if cmd == "loss" && !nets.is_empty() => loss(Path::new(data), nets),
         [cmd, a, b, out, fast, pairs, seed, concurrency] if cmd == "match" || cmd == "gate" => {
@@ -204,20 +209,25 @@ fn fit(
         None => None,
     };
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut bytes = Vec::new();
+    let mut size = 0;
     for path in data {
-        bytes.extend(records(Path::new(path))?.into_flattened());
+        size += fs::metadata(path)?.len() as usize;
     }
-    let before = bytes.len() / RECORD;
-    let mut bytes = thin(&bytes, keep, &mut rng)?;
-    let (rows, _) = bytes.as_chunks_mut::<RECORD>();
-    rows.shuffle(&mut rng);
+    let mut bytes = Vec::with_capacity(size);
+    for path in data {
+        bytes.extend(thin(&fs::read(path)?, keep, &mut rng)?);
+    }
+    let before = size / RECORD;
+    let after = bytes.len() / RECORD;
+    bytes.as_chunks_mut::<RECORD>().0.shuffle(&mut rng);
     fs::create_dir(out)?;
-    fs::write(out.join("train.bin"), rows.as_flattened())?;
+    fs::write(out.join("train.bin"), &bytes)?;
+    // Training streams the file, and a large set would otherwise crowd out parallel fits.
+    drop(bytes);
     let probes = play::openings(&out.join("probes.epd"), 1, &mut rng)?;
     let (weights, net) = fit::train(
         out,
-        rows.len(),
+        after,
         settings,
         rng.random(),
         parent.as_deref(),
@@ -228,7 +238,7 @@ fn fit(
         "parent": actor, "width": crate::WIDTH, "candidate": net.fingerprint(), "epochs": settings.epochs, "rate": settings.rate,
         "outcome_weight": settings.outcome_weight,
         "clean_outcomes": settings.clean_outcomes, "extreme_keep": keep, "seed": seed,
-        "data": data, "before": before, "after": rows.len(),
+        "data": data, "before": before, "after": after,
     });
     fs::write(out.join("recipe.json"), serde_json::to_vec_pretty(&recipe)?)?;
     println!("{recipe}");

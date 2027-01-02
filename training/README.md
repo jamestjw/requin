@@ -135,8 +135,8 @@ share its outcome, and the data is not a separate validation set.
 
 Every network has 768 inputs, one hidden layer shared by both perspectives, and
 one linear output layer. Build with `--features small` for 32 hidden units,
-`--features medium` for 64, or neither for 128. Give each width its own
-`--target-dir`. Training writes eight sets of output weights, chosen by piece
+`--features medium` for 64, `--features large` for 256, or none for 128. Give each
+width its own `--target-dir`. Training writes eight sets of output weights, chosen by piece
 count. A parent with one set starts all eight from that set.
 
 ## Run a large-batch series
@@ -202,6 +202,15 @@ The `lab` commands run beside a series and never change it.
 "$small" lab fit champion.nnue target/a 20 0.0015 0.05 1.0 21 target/data/00[1-8].bin
 "$small" lab loss target/data/000.bin champion.nnue target/a/candidate.nnue
 "$small" lab match target/a/candidate.nnue champion.nnue target/a-match "$fast" 512 101 4
+```
+
+To try more hidden units without losing what a network has learned, build the wider
+trainer and widen the champion. The new units start with random input weights and
+zero output weights, so every evaluation stays the same until `fit` trains them:
+
+```sh
+"$large" lab widen champion.nnue 256 wide.nnue
+"$large" lab fit wide.nnue target/wide 10 0.001 0.05 1.0 256 target/data/*.bin
 ```
 
 `generate` writes shards of complete games, so a whole shard can be held out.
