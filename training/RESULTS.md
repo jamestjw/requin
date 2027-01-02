@@ -3,7 +3,7 @@
 Every network descends from zero weights through this project's own games.
 Newest results come first.
 
-## Timed series, 1 January 2027
+## Timed series, 1 and 2 January 2027
 
 Promotion requires a fastchess SPRT pass at 1+0.01 against the current champion.
 
@@ -29,6 +29,13 @@ Promotion requires a fastchess SPRT pass at 1+0.01 against the current champion.
 |26|full64-20270101|64|230/131/173|55.34%|
 |27|full64-20270101|64|283/214/225|54.02%|
 |28|lab gate|128|117/48/81|57.32%|
+|29|full128b-20270101|128|229/175/184|53.83%|
+|30|full128b-20270101|128|277/184/221|54.11%|
+|31|full128b-20270101|128|220/136/166|55.17%|
+|32|full128b-20270101|128|306/201/241|54.34%|
+|33|full128b-20270101|128|340/240/260|54.76%|
+|34|full128b-20270101|128|477/386/383|53.77%|
+|35|full128b-20270101|128|590/427/485|53.50%|
 
 An SPRT stops early when a candidate is doing well, so these scores overstate
 each step. The other four timed-20261231 attempts did not pass. In bulk64-20270101,
@@ -36,6 +43,13 @@ attempt 2 was rejected at 50.53% and attempt 4 ended inconclusive at 52.12%
 over 2,048 games. All four full64-20270101 attempts passed. They used 24,576 games
 each and replayed every shard, up to 8.6M positions. Over 256 games each,
 generations 24 to 27 scored 60.35%, 60.94%, 69.92% and 68.16% against generation 23.
+
+full128b-20270101 was the first series after the rebase onto #35. It ran 18
+attempts from 8.6M to 33.2M positions, and no promotion game was lost on time.
+Four of the first five attempts passed, then three of the other thirteen. Three of
+those ended inconclusive after 2,048 games at 52.47%, 51.81% and 51.93%, and
+seven were rejected. Over 256 games, generation 35 scored 68.75% against
+generation 28, +137 Elo (+105 to +171).
 
 ### Ratings against other engines
 
@@ -78,6 +92,14 @@ the balanced ones. Lopsided openings hide part of the gap, so later comparisons
 with `main` use the balanced openings. That book comes from human openings
 screened by Stockfish. It only measures strength and never reaches training or
 promotion.
+
+[versus.sh](versus.sh) repeats this match for later champions:
+
+|Generation|W/D/L|Score|Elo vs `main`|
+|---:|---:|---:|---:|
+|28|30/82/400|13.9%|−317 (−356 to −284)|
+|33|34/95/383|15.9%|−289 (−326 to −257)|
+|35|36/129/347|19.6%|−245 (−274 to −218)|
 
 ### Recipe matches
 
